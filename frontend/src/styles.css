@@ -1115,6 +1115,12 @@ textarea {
   background: #e8f4ef;
 }
 
+.status-approved,
+.status-fulfilled {
+  color: var(--green);
+  background: #e8f4ef;
+}
+
 .status-loaned,
 .status-pending,
 .status-inspection {
@@ -3426,6 +3432,39 @@ label b {
 .my-loan-card dd.overdue {
   color: var(--red);
 }
+
+.extension-review {
+  margin-top: 22px;
+}
+
+.extension-feedback {
+  margin: 0;
+  padding: 12px 28px;
+}
+
+.extension-ticket .extension-actions {
+  display: flex;
+  grid-column: 2 / -1;
+  gap: 9px;
+}
+
+.extension-pending,
+.extension-form {
+  display: grid;
+  gap: 9px;
+  margin-top: 18px;
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+  font-size: 0.73rem;
+}
+
+.extension-pending strong { color: var(--blue); }
+.extension-pending small { color: var(--ink-soft); line-height: 1.5; }
+.extension-pending button { justify-self: start; }
+.extension-form label { display: grid; gap: 5px; color: var(--ink-soft); }
+.extension-form input,
+.extension-form textarea { width: 100%; padding: 9px; border: 1px solid var(--line-dark); border-radius: 5px; background: #fff; }
+.extension-form button { justify-self: start; }
 
 .oidc-button {
   min-height: 50px;

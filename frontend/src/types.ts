@@ -38,6 +38,25 @@ export type AssetRequest = {
   updated_at: string;
 };
 
+export type LoanExtensionRequest = {
+  id: number;
+  asset: number;
+  asset_tag: string;
+  asset_name: string;
+  requester: number;
+  requester_name: string;
+  original_return_at: string;
+  requested_return_at: string;
+  reason: string;
+  status: "pending" | "approved" | "rejected" | "cancelled";
+  status_label: string;
+  handled_by_name: string;
+  handled_at: string | null;
+  manager_notes: string;
+  created_at: string;
+  updated_at: string;
+};
+
 export type DeviceOption = {
   key: string;
   item_type: "asset" | "inventory";

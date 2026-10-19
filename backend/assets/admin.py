@@ -6,6 +6,7 @@ from .models import (
     AssetEvent,
     AssetManagerRole,
     AssetRequest,
+    LoanExtensionRequest,
     AssetStatus,
     AdministrativeExpense,
     Contract,
@@ -77,6 +78,7 @@ admin.site.register(StocktakeTask)
 admin.site.register(StocktakeRecord)
 admin.site.register(AssetManagerRole)
 admin.site.register(AssetRequest)
+admin.site.register(LoanExtensionRequest)
 admin.site.register(ExpenseCategory)
 admin.site.register(Supplier)
 admin.site.register(SupplierAttachment)

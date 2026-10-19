@@ -14,6 +14,7 @@ MODULES = {
     "asset": ("assets", "资产管理"),
     "requests": ("requests", "领用借用"),
     "asset-request": ("requests", "领用借用"),
+    "loan-extension": ("requests", "借用延期"),
     "inventory": ("inventory", "库存管理"),
     "stocktake": ("stocktake", "资产盘点"),
     "vehicles": ("vehicles", "车辆管理"),

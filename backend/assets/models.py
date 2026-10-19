@@ -434,6 +434,39 @@ class AssetRequest(TimeStampedModel):
         return f"{self.get_request_type_display()} · {self.requested_name}"
 
 
+class LoanExtensionRequest(TimeStampedModel):
+    class Status(models.TextChoices):
+        PENDING = "pending", "待审核"
+        APPROVED = "approved", "已通过"
+        REJECTED = "rejected", "已驳回"
+        CANCELLED = "cancelled", "已取消"
+
+    asset = models.ForeignKey(Asset, verbose_name="借用资产", on_delete=models.PROTECT, related_name="extension_requests")
+    requester = models.ForeignKey(
+        settings.AUTH_USER_MODEL, verbose_name="申请人", on_delete=models.PROTECT, related_name="loan_extension_requests"
+    )
+    original_return_at = models.DateField("申请时预计归还")
+    requested_return_at = models.DateField("申请延期至")
+    reason = models.CharField("延期原因", max_length=500)
+    status = models.CharField("状态", max_length=16, choices=Status.choices, default=Status.PENDING, db_index=True)
+    handled_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, verbose_name="审核人", null=True, blank=True,
+        on_delete=models.SET_NULL, related_name="handled_loan_extensions",
+    )
+    handled_at = models.DateTimeField("审核时间", null=True, blank=True)
+    manager_notes = models.CharField("审核说明", max_length=500, blank=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["asset"], condition=models.Q(status="pending"), name="one_pending_loan_extension_per_asset"
+            ),
+        ]
+        verbose_name = "借用延期申请"
+        verbose_name_plural = "借用延期申请"
+
+
 class AssetNumberSequence(models.Model):
     category = models.ForeignKey(
         AssetCategory,

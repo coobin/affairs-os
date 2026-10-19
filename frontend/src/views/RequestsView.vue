@@ -4,11 +4,17 @@ import { computed, onMounted, reactive, ref } from "vue";
 import { api, ApiError } from "../api";
 import AppIcon from "../components/AppIcon.vue";
 import StatusPill from "../components/StatusPill.vue";
-import type { Asset, AssetRequest, DeviceOption } from "../types";
+import type { Asset, AssetRequest, DeviceOption, LoanExtensionRequest } from "../types";
 
 const props = defineProps<{ canManage: boolean }>();
 const requests = ref<AssetRequest[]>([]);
 const myLoanedAssets = ref<Asset[]>([]);
+const extensions = ref<LoanExtensionRequest[]>([]);
+const extensionDates = reactive<Record<number, string>>({});
+const extensionReasons = reactive<Record<number, string>>({});
+const extensionBusy = ref<number | null>(null);
+const extensionMessage = ref("");
+const extensionError = ref("");
 const devices = ref<DeviceOption[]>([]);
 const candidates = reactive<Record<number, Asset[]>>({});
 const selection = reactive<Record<number, number | "">>({});
@@ -30,6 +36,8 @@ const managerMode = ref<"manage" | "apply">("manage");
 const isManaging = computed(() => props.canManage && managerMode.value === "manage");
 const pending = computed(() => requests.value.filter((item) => item.status === "pending"));
 const history = computed(() => requests.value.filter((item) => item.status !== "pending"));
+const pendingExtensions = computed(() => extensions.value.filter((item) => item.status === "pending"));
+const extensionHistory = computed(() => extensions.value.filter((item) => item.status !== "pending"));
 const searchableOptions = computed(() => {
   const query = itemSearch.value.trim().toLowerCase();
   return devices.value
@@ -45,14 +53,16 @@ function formatDate(value: string | null, withTime = false) {
 async function load() {
   loading.value = true;
   try {
-    const [loadedRequests, loadedDevices, loadedLoans] = await Promise.all([
+    const [loadedRequests, loadedDevices, loadedLoans, loadedExtensions] = await Promise.all([
       api<AssetRequest[]>(props.canManage && managerMode.value === "apply" ? "/requests/?mine=1" : "/requests/"),
       api<DeviceOption[]>("/requests/device-options/"),
       api<Asset[]>("/requests/my-loaned-assets/"),
+      api<LoanExtensionRequest[]>(props.canManage && managerMode.value === "manage" ? "/loan-extensions/" : "/loan-extensions/?mine=1"),
     ]);
     requests.value = loadedRequests;
     devices.value = loadedDevices.filter((item) => item.item_type === "asset");
     myLoanedAssets.value = loadedLoans;
+    extensions.value = loadedExtensions;
   } finally { loading.value = false; }
 }
 
@@ -127,6 +137,48 @@ async function fulfill(item: AssetRequest) {
 async function reject(item: AssetRequest) { await api(`/requests/${item.id}/reject/`, { method: "POST", body: JSON.stringify({}) }); await load(); }
 async function cancel(item: AssetRequest) { await api(`/requests/${item.id}/cancel/`, { method: "POST", body: JSON.stringify({}) }); await load(); }
 
+function nextExtensionDate(value: string | null) {
+  const base = new Date(`${value && value > today ? value : today}T00:00:00`);
+  base.setDate(base.getDate() + 1);
+  const pad = (part: number) => String(part).padStart(2, "0");
+  return `${base.getFullYear()}-${pad(base.getMonth() + 1)}-${pad(base.getDate())}`;
+}
+
+function pendingExtensionFor(assetId: number) {
+  return pendingExtensions.value.find((item) => item.asset === assetId);
+}
+
+async function submitExtension(asset: Asset) {
+  extensionError.value = "";
+  extensionMessage.value = "";
+  extensionBusy.value = asset.id;
+  try {
+    await api("/loan-extensions/", {
+      method: "POST",
+      body: JSON.stringify({ asset: asset.id, requested_return_at: extensionDates[asset.id], reason: extensionReasons[asset.id] }),
+    });
+    delete extensionDates[asset.id];
+    delete extensionReasons[asset.id];
+    await load();
+    extensionMessage.value = "延期申请已提交。管理员审核通过前，原归还日期仍然有效。";
+  } catch (err) {
+    extensionError.value = err instanceof ApiError ? Object.values(err.errors).flat().join(" ") || err.message : "延期申请未提交。";
+  } finally { extensionBusy.value = null; }
+}
+
+async function handleExtension(item: LoanExtensionRequest, action: "approve" | "reject" | "cancel") {
+  extensionError.value = "";
+  extensionMessage.value = "";
+  extensionBusy.value = item.id;
+  try {
+    await api(`/loan-extensions/${item.id}/${action}/`, { method: "POST", body: JSON.stringify({}) });
+    await load();
+    extensionMessage.value = action === "approve" ? "延期审核已通过，新归还日期已生效。" : action === "reject" ? "延期申请已驳回。" : "延期申请已取消。";
+  } catch (err) {
+    extensionError.value = err instanceof ApiError ? Object.values(err.errors).flat().join(" ") || err.message : "操作未完成。";
+  } finally { extensionBusy.value = null; }
+}
+
 onMounted(load);
 </script>
 
@@ -134,7 +186,7 @@ onMounted(load);
   <div class="page request-page">
     <header class="page-intro request-intro">
       <div><p class="eyebrow">借用服务台</p><h1>{{ isManaging ? "待处理借用申请" : "借用资产" }}</h1></div>
-      <span class="request-counter"><strong>{{ pending.length }}</strong><small>{{ isManaging ? "待处理" : "进行中" }}</small></span>
+      <span class="request-counter"><strong>{{ pending.length + pendingExtensions.length }}</strong><small>{{ isManaging ? "待处理" : "进行中" }}</small></span>
     </header>
 
     <nav v-if="canManage" class="request-mode-tabs" aria-label="申请与处理切换">
@@ -180,11 +232,27 @@ onMounted(load);
       </section>
     </div>
 
+    <section v-if="isManaging && !loading" class="my-loaned-assets extension-review">
+      <header class="request-ledger-head"><div><p class="eyebrow">延期审核</p><h2>待审核的借用延期</h2></div><span>{{ pendingExtensions.length }} 项</span></header>
+      <p v-if="extensionError" class="form-error extension-feedback">{{ extensionError }}</p>
+      <p v-if="extensionMessage" class="form-success extension-feedback">{{ extensionMessage }}</p>
+      <div v-if="!pendingExtensions.length" class="empty-state">暂无待审核的延期申请。</div>
+      <article v-for="item in pendingExtensions" :key="item.id" class="request-ticket extension-ticket">
+        <span class="ticket-type">待审核</span>
+        <div class="ticket-main"><strong>{{ item.asset_tag }} · {{ item.asset_name }}</strong><p>{{ item.requester_name }} · {{ item.reason }}</p><small>原归还 {{ formatDate(item.original_return_at) }} → 申请延期至 {{ formatDate(item.requested_return_at) }}</small></div>
+        <time>{{ formatDate(item.created_at, true) }}</time>
+        <div class="extension-actions"><button class="primary-button" :disabled="extensionBusy !== null" @click="handleExtension(item, 'approve')">通过延期</button><button class="secondary-button" :disabled="extensionBusy !== null" @click="handleExtension(item, 'reject')">驳回</button></div>
+      </article>
+      <details v-if="extensionHistory.length" class="request-history"><summary>查看已处理延期（{{ extensionHistory.length }}）</summary><article v-for="item in extensionHistory" :key="item.id" class="request-ticket history"><StatusPill :status="item.status" :label="item.status_label" /><div class="ticket-main"><strong>{{ item.asset_tag }} · {{ item.asset_name }}</strong><p>{{ item.requester_name }} · {{ formatDate(item.original_return_at) }} → {{ formatDate(item.requested_return_at) }}</p><small v-if="item.manager_notes">审核说明：{{ item.manager_notes }}</small></div><time>{{ formatDate(item.handled_at || item.updated_at, true) }}</time></article></details>
+    </section>
+
     <section v-if="!isManaging" class="my-loaned-assets">
       <header class="request-ledger-head">
         <div><p class="eyebrow">当前持有</p><h2>我的借用资产</h2></div>
         <span>{{ myLoanedAssets.length }} 件</span>
       </header>
+      <p v-if="extensionError" class="form-error extension-feedback">{{ extensionError }}</p>
+      <p v-if="extensionMessage" class="form-success extension-feedback">{{ extensionMessage }}</p>
       <div v-if="!myLoanedAssets.length" class="empty-state">当前没有借用中的资产。</div>
       <div v-else class="my-loan-grid">
         <article v-for="asset in myLoanedAssets" :key="asset.id" class="my-loan-card">
@@ -197,8 +265,16 @@ onMounted(load);
             <div><dt>序列号</dt><dd>{{ asset.serial_number || '未设置' }}</dd></div>
             <div><dt>预计归还</dt><dd :class="{ overdue: asset.expected_return_at && asset.expected_return_at < today }">{{ formatDate(asset.expected_return_at) }}</dd></div>
           </dl>
+          <div v-if="pendingExtensionFor(asset.id)" class="extension-pending"><strong>延期待审核</strong><small>申请延期至 {{ formatDate(pendingExtensionFor(asset.id)!.requested_return_at) }}；审核通过前仍按原日期归还。</small><button class="text-button" :disabled="extensionBusy !== null" @click="handleExtension(pendingExtensionFor(asset.id)!, 'cancel')">取消申请</button></div>
+          <form v-else-if="asset.expected_return_at" class="extension-form" @submit.prevent="submitExtension(asset)">
+            <strong>申请延期</strong>
+            <label><span>新的预计归还日期</span><input v-model="extensionDates[asset.id]" type="date" :min="nextExtensionDate(asset.expected_return_at)" required /></label>
+            <label><span>延期原因</span><textarea v-model="extensionReasons[asset.id]" rows="2" maxlength="500" required placeholder="请说明延期原因"></textarea></label>
+            <button class="secondary-button" :disabled="extensionBusy !== null">{{ extensionBusy === asset.id ? '正在提交…' : '提交延期申请' }}</button>
+          </form>
         </article>
       </div>
+      <details v-if="extensionHistory.length" class="request-history"><summary>查看我的延期记录（{{ extensionHistory.length }}）</summary><article v-for="item in extensionHistory" :key="item.id" class="request-ticket history"><StatusPill :status="item.status" :label="item.status_label" /><div class="ticket-main"><strong>{{ item.asset_tag }} · {{ item.asset_name }}</strong><p>{{ formatDate(item.original_return_at) }} → {{ formatDate(item.requested_return_at) }}</p><small v-if="item.manager_notes">审核说明：{{ item.manager_notes }}</small></div><time>{{ formatDate(item.handled_at || item.updated_at, true) }}</time></article></details>
     </section>
   </div>
 </template>

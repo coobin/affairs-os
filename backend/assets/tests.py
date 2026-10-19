@@ -24,6 +24,7 @@ from .models import (
     AssetManagerRole,
     AssetNumberSequence,
     AssetRequest,
+    LoanExtensionRequest,
     AssetStatus,
     AdministrativeExpense,
     Contract,
@@ -1857,6 +1858,119 @@ class AssetRequestWorkflowTests(TestCase):
             format="json",
         )
         self.assertEqual(response.status_code, 400)
+
+    def test_borrower_extension_only_takes_effect_after_asset_manager_approval(self):
+        original = date.today() + timedelta(days=5)
+        requested = original + timedelta(days=7)
+        self.asset.status = Asset.Status.LOANED
+        self.asset.assigned_to = self.employee
+        self.asset.expected_return_at = original
+        self.asset.save()
+        self.client.force_authenticate(self.employee)
+
+        created = self.client.post(
+            "/api/v1/loan-extensions/",
+            {"asset": self.asset.pk, "requested_return_at": requested, "reason": "项目继续使用"},
+            format="json",
+        )
+        self.assertEqual(created.status_code, 201)
+        self.assertEqual(created.data["status"], "pending")
+        self.asset.refresh_from_db()
+        self.assertEqual(self.asset.expected_return_at, original)
+        self.assertFalse(AssetEvent.objects.filter(asset=self.asset, action=AssetEvent.Action.EXTENDED).exists())
+
+        self.client.force_authenticate(self.admin)
+        approved = self.client.post(f"/api/v1/loan-extensions/{created.data['id']}/approve/", {}, format="json")
+        self.assertEqual(approved.status_code, 200)
+        self.assertEqual(approved.data["status"], "approved")
+        self.asset.refresh_from_db()
+        self.assertEqual(self.asset.expected_return_at, requested)
+        event = AssetEvent.objects.get(asset=self.asset, action=AssetEvent.Action.EXTENDED)
+        self.assertEqual(event.metadata["from_return_at"], original.isoformat())
+        self.assertEqual(event.metadata["to_return_at"], requested.isoformat())
+        self.assertEqual(self.client.post(f"/api/v1/loan-extensions/{created.data['id']}/approve/").status_code, 400)
+
+    def test_extension_requires_current_borrower_later_date_and_one_pending_request(self):
+        self.asset.status = Asset.Status.LOANED
+        self.asset.assigned_to = self.employee
+        self.asset.expected_return_at = date.today() + timedelta(days=3)
+        self.asset.save()
+        other = User.objects.create_user("other", password="pass")
+        payload = {"asset": self.asset.pk, "requested_return_at": date.today() + timedelta(days=8), "reason": "继续使用"}
+        self.client.force_authenticate(other)
+        self.assertEqual(self.client.post("/api/v1/loan-extensions/", payload, format="json").status_code, 400)
+        self.client.force_authenticate(self.employee)
+        earlier = {**payload, "requested_return_at": self.asset.expected_return_at}
+        self.assertEqual(self.client.post("/api/v1/loan-extensions/", earlier, format="json").status_code, 400)
+        blank_reason = {**payload, "reason": "   "}
+        self.assertEqual(self.client.post("/api/v1/loan-extensions/", blank_reason, format="json").status_code, 400)
+        first = self.client.post("/api/v1/loan-extensions/", payload, format="json")
+        self.assertEqual(first.status_code, 201)
+        self.assertEqual(self.client.post("/api/v1/loan-extensions/", payload, format="json").status_code, 400)
+        self.assertEqual(LoanExtensionRequest.objects.filter(status="pending").count(), 1)
+
+    def test_only_asset_manager_can_approve_and_borrower_sees_only_own_requests(self):
+        self.asset.status = Asset.Status.LOANED
+        self.asset.assigned_to = self.employee
+        self.asset.expected_return_at = date.today() + timedelta(days=3)
+        self.asset.save()
+        self.client.force_authenticate(self.employee)
+        created = self.client.post(
+            "/api/v1/loan-extensions/",
+            {"asset": self.asset.pk, "requested_return_at": date.today() + timedelta(days=9), "reason": "继续使用"},
+            format="json",
+        )
+        self.assertEqual(created.status_code, 201)
+        other = User.objects.create_user("other", password="pass")
+        self.client.force_authenticate(other)
+        self.assertEqual(self.client.get("/api/v1/loan-extensions/").data, [])
+        self.assertEqual(self.client.post(f"/api/v1/loan-extensions/{created.data['id']}/approve/").status_code, 403)
+        self.client.force_authenticate(self.employee)
+        self.assertEqual(self.client.post(f"/api/v1/loan-extensions/{created.data['id']}/approve/").status_code, 403)
+        self.client.force_authenticate(self.admin)
+        self.assertEqual(len(self.client.get("/api/v1/loan-extensions/").data), 1)
+
+    def test_rejected_and_cancelled_extensions_leave_return_date_unchanged(self):
+        original = date.today() + timedelta(days=3)
+        self.asset.status = Asset.Status.LOANED
+        self.asset.assigned_to = self.employee
+        self.asset.expected_return_at = original
+        self.asset.save()
+        payload = {"asset": self.asset.pk, "requested_return_at": original + timedelta(days=4), "reason": "继续使用"}
+        self.client.force_authenticate(self.employee)
+        first = self.client.post("/api/v1/loan-extensions/", payload, format="json")
+        self.assertEqual(self.client.post(f"/api/v1/loan-extensions/{first.data['id']}/cancel/").status_code, 200)
+        second = self.client.post("/api/v1/loan-extensions/", payload, format="json")
+        self.client.force_authenticate(self.admin)
+        rejected = self.client.post(f"/api/v1/loan-extensions/{second.data['id']}/reject/", {"manager_notes": "请先归还"}, format="json")
+        self.assertEqual(rejected.status_code, 200)
+        self.assertEqual(rejected.data["manager_notes"], "请先归还")
+        self.asset.refresh_from_db()
+        self.assertEqual(self.asset.expected_return_at, original)
+
+    def test_approval_rechecks_changed_or_returned_asset(self):
+        original = date.today() + timedelta(days=3)
+        self.asset.status = Asset.Status.LOANED
+        self.asset.assigned_to = self.employee
+        self.asset.expected_return_at = original
+        self.asset.save()
+        self.client.force_authenticate(self.employee)
+        created = self.client.post(
+            "/api/v1/loan-extensions/",
+            {"asset": self.asset.pk, "requested_return_at": original + timedelta(days=4), "reason": "继续使用"},
+            format="json",
+        )
+        self.client.force_authenticate(self.admin)
+        self.asset.expected_return_at = original + timedelta(days=1)
+        self.asset.save()
+        endpoint = f"/api/v1/loan-extensions/{created.data['id']}/approve/"
+        self.assertEqual(self.client.post(endpoint).status_code, 400)
+        self.asset.status = Asset.Status.AVAILABLE
+        self.asset.assigned_to = None
+        self.asset.expected_return_at = None
+        self.asset.save()
+        self.assertEqual(self.client.post(endpoint).status_code, 400)
+        self.assertFalse(AssetEvent.objects.filter(asset=self.asset, action=AssetEvent.Action.EXTENDED).exists())
 
 
 class OIDCAndManagerSettingsTests(TestCase):

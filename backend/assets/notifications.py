@@ -10,6 +10,7 @@ from .models import (
     Asset,
     AssetEvent,
     AssetRequest,
+    LoanExtensionRequest,
     Contract,
     EmailNotification,
     InventoryTransaction,
@@ -224,7 +225,7 @@ def _queue_loan_completed_notification(
             f"预计归还：{return_date}\n"
             f"处理人：{handler_name}\n"
             "\n"
-            "请妥善保管设备，并在预计归还日期前归还。如需延期，请提前联系资产管理员办理。"
+            "请妥善保管设备，并在预计归还日期前归还。如需延期，请在“借用服务台”提交申请。"
         ),
     )
 
@@ -239,6 +240,42 @@ def notify_request_cancelled(asset_request: AssetRequest):
             f"{_display_name(asset_request.requester)} 已取消设备"
             f"{asset_request.get_request_type_display()}申请。\n\n"
             f"设备类型：{asset_request.requested_name}"
+        ),
+    )
+
+
+def notify_loan_extension_submitted(extension: LoanExtensionRequest):
+    queue_email_notification(
+        event_key=f"loan-extension:{extension.pk}:submitted:managers",
+        event_type="loan_extension_pending",
+        recipients=notification_manager_users("assets"),
+        subject=f"待审核借用延期：{extension.asset.asset_tag} · {extension.asset.name}",
+        body=(
+            f"{_display_name(extension.requester)} 申请延长设备借用。\n\n"
+            f"设备：{extension.asset.asset_tag} · {extension.asset.name}\n"
+            f"当前预计归还：{extension.original_return_at:%Y-%m-%d}\n"
+            f"申请延期至：{extension.requested_return_at:%Y-%m-%d}\n"
+            f"原因：{extension.reason}\n"
+            "请进入“借用服务台”审核。审核通过前，原归还日期继续有效。"
+        ),
+    )
+
+
+def notify_loan_extension_rejected(extension: LoanExtensionRequest):
+    current_return = (
+        extension.asset.expected_return_at.isoformat() if extension.asset.expected_return_at else "未设置"
+    )
+    queue_email_notification(
+        event_key=f"loan-extension:{extension.pk}:rejected:borrower",
+        event_type="loan_extension_rejected",
+        recipients=[extension.requester],
+        subject=f"借用延期未通过：{extension.asset.asset_tag} · {extension.asset.name}",
+        body=(
+            f"{_display_name(extension.requester)}，你的借用延期申请未通过。\n\n"
+            f"设备：{extension.asset.asset_tag} · {extension.asset.name}\n"
+            f"申请延期至：{extension.requested_return_at:%Y-%m-%d}\n"
+            f"审核说明：{extension.manager_notes or '未填写'}\n"
+            f"当前预计归还：{current_return}"
         ),
     )
 

@@ -31,6 +31,7 @@ from .views import (
     ReportsView,
     ReportAssetDetailView,
     AssetRequestViewSet,
+    LoanExtensionRequestViewSet,
     StocktakeTaskViewSet,
     VehicleDispatchViewSet,
     VehicleExpenseViewSet,
@@ -41,6 +42,7 @@ from .views import (
 router = DefaultRouter()
 router.register("assets", AssetViewSet, basename="asset")
 router.register("requests", AssetRequestViewSet, basename="asset-request")
+router.register("loan-extensions", LoanExtensionRequestViewSet, basename="loan-extension")
 router.register("inventory", InventoryItemViewSet, basename="inventory")
 router.register("stocktakes", StocktakeTaskViewSet, basename="stocktake")
 router.register("departments", DepartmentViewSet, basename="department")

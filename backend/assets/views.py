@@ -46,6 +46,7 @@ from .models import (
     AssetImage,
     AssetManagerRole,
     AssetRequest,
+    LoanExtensionRequest,
     AssetStatus,
     AdministrativeExpense,
     Contract,
@@ -79,6 +80,8 @@ from .notifications import (
     notify_request_cancelled,
     notify_request_processed,
     notify_request_submitted,
+    notify_loan_extension_submitted,
+    notify_loan_extension_rejected,
     notify_purchase_request_submitted,
     notify_vehicle_dispatch_submitted,
 )
@@ -97,6 +100,7 @@ from .serializers import (
     AssetImageSerializer,
     AssetListSerializer,
     AssetRequestSerializer,
+    LoanExtensionRequestSerializer,
     AssetSerializer,
     AssetStatusSerializer,
     AdministrativeExpenseSerializer,
@@ -1138,6 +1142,93 @@ class AssetRequestViewSet(viewsets.ModelViewSet):
         asset_request.save(update_fields=["status", "handled_at", "updated_at"])
         notify_request_cancelled(asset_request)
         return Response(self.get_serializer(asset_request).data)
+
+
+class LoanExtensionRequestViewSet(viewsets.ModelViewSet):
+    serializer_class = LoanExtensionRequestSerializer
+    permission_classes = [IsAuthenticated]
+    pagination_class = None
+    http_method_names = ["get", "post", "head", "options"]
+
+    def get_queryset(self):
+        queryset = LoanExtensionRequest.objects.select_related("asset", "requester", "handled_by")
+        mine_only = self.request.query_params.get("mine", "").lower() in {"1", "true", "yes"}
+        if mine_only or not user_can_manage(self.request.user, "assets"):
+            queryset = queryset.filter(requester=self.request.user)
+        return queryset
+
+    @transaction.atomic
+    def create(self, request, *args, **kwargs):
+        serializer = self.get_serializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        asset = Asset.objects.select_for_update().get(pk=serializer.validated_data["asset"].pk)
+        if asset.status != Asset.Status.LOANED or asset.assigned_to_id != request.user.pk or not asset.expected_return_at:
+            return Response({"message": "只能为自己借用中的资产申请延期。"}, status=400)
+        if serializer.validated_data["requested_return_at"] <= asset.expected_return_at:
+            return Response({"message": "新归还日期必须晚于当前预计归还日期。"}, status=400)
+        if LoanExtensionRequest.objects.filter(asset=asset, status=LoanExtensionRequest.Status.PENDING).exists():
+            return Response({"message": "这件资产已有待审核的延期申请。"}, status=400)
+        extension = serializer.save(requester=request.user, original_return_at=asset.expected_return_at)
+        notify_loan_extension_submitted(extension)
+        return Response(self.get_serializer(extension).data, status=201)
+
+    @action(detail=True, methods=["post"])
+    @transaction.atomic
+    def approve(self, request, pk=None):
+        if not user_can_manage(request.user, "assets"):
+            return Response({"message": "只有资产管理员可以审核延期申请。"}, status=403)
+        extension = self.get_object()
+        asset = Asset.objects.select_for_update().get(pk=extension.asset_id)
+        extension = LoanExtensionRequest.objects.select_for_update().get(pk=extension.pk)
+        if extension.status != LoanExtensionRequest.Status.PENDING:
+            return Response({"message": "这条延期申请已经处理。"}, status=400)
+        if asset.status != Asset.Status.LOANED or asset.assigned_to_id != extension.requester_id:
+            return Response({"message": "资产已不再由申请人借用，请驳回该申请。"}, status=400)
+        if asset.expected_return_at != extension.original_return_at:
+            return Response({"message": "资产预计归还日期已变化，请驳回旧申请并由借用人重新申请。"}, status=400)
+        if extension.requested_return_at <= asset.expected_return_at or extension.requested_return_at < timezone.localdate():
+            return Response({"message": "申请的延期日期已无效，请驳回后重新申请。"}, status=400)
+        manager_notes = str(request.data.get("manager_notes") or "").strip()[:500]
+        perform_asset_action(
+            asset=asset, action="extend", actor=request.user,
+            expected_return_at=extension.requested_return_at,
+            notes=manager_notes or extension.reason,
+        )
+        extension.status = LoanExtensionRequest.Status.APPROVED
+        extension.handled_by = request.user
+        extension.handled_at = timezone.now()
+        extension.manager_notes = manager_notes
+        extension.save()
+        return Response(self.get_serializer(extension).data)
+
+    @action(detail=True, methods=["post"])
+    @transaction.atomic
+    def reject(self, request, pk=None):
+        if not user_can_manage(request.user, "assets"):
+            return Response({"message": "只有资产管理员可以审核延期申请。"}, status=403)
+        extension = LoanExtensionRequest.objects.select_for_update().get(pk=self.get_object().pk)
+        if extension.status != LoanExtensionRequest.Status.PENDING:
+            return Response({"message": "这条延期申请已经处理。"}, status=400)
+        extension.status = LoanExtensionRequest.Status.REJECTED
+        extension.handled_by = request.user
+        extension.handled_at = timezone.now()
+        extension.manager_notes = str(request.data.get("manager_notes") or "").strip()[:500]
+        extension.save()
+        notify_loan_extension_rejected(extension)
+        return Response(self.get_serializer(extension).data)
+
+    @action(detail=True, methods=["post"])
+    @transaction.atomic
+    def cancel(self, request, pk=None):
+        extension = LoanExtensionRequest.objects.select_for_update().get(pk=self.get_object().pk)
+        if extension.requester_id != request.user.pk:
+            return Response({"message": "只能取消自己的延期申请。"}, status=403)
+        if extension.status != LoanExtensionRequest.Status.PENDING:
+            return Response({"message": "已处理的延期申请不能取消。"}, status=400)
+        extension.status = LoanExtensionRequest.Status.CANCELLED
+        extension.handled_at = timezone.now()
+        extension.save(update_fields=["status", "handled_at", "updated_at"])
+        return Response(self.get_serializer(extension).data)
 
 
 class NoDeleteViewSet(viewsets.ModelViewSet):

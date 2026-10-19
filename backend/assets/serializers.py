@@ -14,6 +14,7 @@ from .models import (
     AssetImage,
     AssetManagerRole,
     AssetRequest,
+    LoanExtensionRequest,
     AssetStatus,
     AdministrativeExpense,
     Contract,
@@ -139,6 +140,8 @@ EMAIL_EVENT_LABELS = {
     "request_cancelled": "申请取消",
     "loan_fulfilled": "借用办理完成",
     "loan_extended": "借用延期",
+    "loan_extension_pending": "待审核借用延期",
+    "loan_extension_rejected": "借用延期驳回",
     "loan_due_today": "借用当天到期",
     "loan_due_today_summary": "借用当天到期汇总",
     "loan_overdue": "借用超期",
@@ -778,6 +781,49 @@ class AssetRequestSerializer(serializers.ModelSerializer):
             attrs["requested_name"] = requested_name
             attrs["inventory_item"] = None
             attrs["requested_quantity"] = 1
+        return attrs
+
+
+class LoanExtensionRequestSerializer(serializers.ModelSerializer):
+    asset_tag = serializers.CharField(source="asset.asset_tag", read_only=True)
+    asset_name = serializers.CharField(source="asset.name", read_only=True)
+    requester_name = serializers.SerializerMethodField()
+    status_label = serializers.CharField(source="get_status_display", read_only=True)
+    handled_by_name = serializers.SerializerMethodField()
+
+    class Meta:
+        model = LoanExtensionRequest
+        fields = (
+            "id", "asset", "asset_tag", "asset_name", "requester", "requester_name",
+            "original_return_at", "requested_return_at", "reason", "status", "status_label",
+            "handled_by_name", "handled_at", "manager_notes", "created_at", "updated_at",
+        )
+        read_only_fields = (
+            "requester", "original_return_at", "status", "handled_by_name",
+            "handled_at", "manager_notes",
+        )
+
+    def get_requester_name(self, obj):
+        return obj.requester.get_full_name() or obj.requester.username
+
+    def get_handled_by_name(self, obj):
+        if not obj.handled_by:
+            return ""
+        return obj.handled_by.get_full_name() or obj.handled_by.username
+
+    def validate(self, attrs):
+        asset = attrs["asset"]
+        requested_return_at = attrs["requested_return_at"]
+        reason = attrs["reason"].strip()
+        if asset.status != Asset.Status.LOANED or asset.assigned_to_id != self.context["request"].user.pk:
+            raise serializers.ValidationError({"asset": "只能为自己借用中的资产申请延期。"})
+        if not asset.expected_return_at:
+            raise serializers.ValidationError({"asset": "当前借用没有预计归还日期，请联系管理员。"})
+        if requested_return_at <= asset.expected_return_at or requested_return_at < date.today():
+            raise serializers.ValidationError({"requested_return_at": "新归还日期必须晚于当前预计归还日期，且不能早于今天。"})
+        if not reason:
+            raise serializers.ValidationError({"reason": "请填写延期原因。"})
+        attrs["reason"] = reason
         return attrs
 
 
