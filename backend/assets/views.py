@@ -74,6 +74,7 @@ from .models import (
 )
 from .oidc import oauth, sync_oidc_user
 from .middleware import mark_operation
+from .loan_policy import validate_loan_extension
 from .nextcloud import NextcloudStorageError, storage as nextcloud_storage
 from .notifications import (
     notify_inventory_transaction,
@@ -350,6 +351,8 @@ class AssetViewSet(viewsets.ModelViewSet):
                 "events__to_location",
                 "images__uploaded_by",
             )
+        elif self.action == "list":
+            queryset = queryset.prefetch_related("events")
         query = self.request.query_params.get("q", "").strip()
         if query:
             queryset = queryset.filter(
@@ -997,7 +1000,7 @@ class AssetRequestViewSet(viewsets.ModelViewSet):
             "current_location",
             "assigned_to",
             "custodian_department",
-        ).order_by("expected_return_at", "asset_tag")
+        ).prefetch_related("events").order_by("expected_return_at", "asset_tag")
         return Response(AssetListSerializer(assets, many=True).data)
 
     @action(detail=False, methods=["get"], url_path="device-options")
@@ -1164,8 +1167,7 @@ class LoanExtensionRequestViewSet(viewsets.ModelViewSet):
         asset = Asset.objects.select_for_update().get(pk=serializer.validated_data["asset"].pk)
         if asset.status != Asset.Status.LOANED or asset.assigned_to_id != request.user.pk or not asset.expected_return_at:
             return Response({"message": "只能为自己借用中的资产申请延期。"}, status=400)
-        if serializer.validated_data["requested_return_at"] <= asset.expected_return_at:
-            return Response({"message": "新归还日期必须晚于当前预计归还日期。"}, status=400)
+        validate_loan_extension(asset, serializer.validated_data["requested_return_at"], field="requested_return_at")
         if LoanExtensionRequest.objects.filter(asset=asset, status=LoanExtensionRequest.Status.PENDING).exists():
             return Response({"message": "这件资产已有待审核的延期申请。"}, status=400)
         extension = serializer.save(requester=request.user, original_return_at=asset.expected_return_at)

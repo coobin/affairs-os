@@ -4,6 +4,7 @@ import { computed, onMounted, reactive, ref } from "vue";
 import { api, ApiError } from "../api";
 import AppIcon from "../components/AppIcon.vue";
 import StatusPill from "../components/StatusPill.vue";
+import { localDate, MAX_LOAN_EXTENSIONS, nextExtensionDate, oneMonthAfter } from "../loanPolicy";
 import type { Asset, AssetRequest, DeviceOption, LoanExtensionRequest } from "../types";
 
 const props = defineProps<{ canManage: boolean }>();
@@ -18,11 +19,7 @@ const extensionError = ref("");
 const devices = ref<DeviceOption[]>([]);
 const candidates = reactive<Record<number, Asset[]>>({});
 const selection = reactive<Record<number, number | "">>({});
-const today = (() => {
-  const now = new Date();
-  const pad = (value: number) => String(value).padStart(2, "0");
-  return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
-})();
+const today = localDate();
 const form = reactive({ needed_at: today, expected_return_at: "", reason: "" });
 const itemSearch = ref("");
 const selectedOption = ref<DeviceOption | null>(null);
@@ -137,13 +134,6 @@ async function fulfill(item: AssetRequest) {
 async function reject(item: AssetRequest) { await api(`/requests/${item.id}/reject/`, { method: "POST", body: JSON.stringify({}) }); await load(); }
 async function cancel(item: AssetRequest) { await api(`/requests/${item.id}/cancel/`, { method: "POST", body: JSON.stringify({}) }); await load(); }
 
-function nextExtensionDate(value: string | null) {
-  const base = new Date(`${value && value > today ? value : today}T00:00:00`);
-  base.setDate(base.getDate() + 1);
-  const pad = (part: number) => String(part).padStart(2, "0");
-  return `${base.getFullYear()}-${pad(base.getMonth() + 1)}-${pad(base.getDate())}`;
-}
-
 function pendingExtensionFor(assetId: number) {
   return pendingExtensions.value.find((item) => item.asset === assetId);
 }
@@ -205,7 +195,7 @@ onMounted(load);
           <small v-if="selectedOption" class="selected-request-item"><b>资产</b>{{ selectedOption.description }} · 可借用 {{ selectedOption.available_count }} {{ selectedOption.unit }}</small>
         </label>
         <label><span>借用日期</span><input v-model="form.needed_at" type="date" :min="today" required /></label>
-        <label><span>预计归还 <b>*</b></span><input v-model="form.expected_return_at" type="date" :min="form.needed_at || today" required /></label>
+        <label><span>预计归还 <b>*</b></span><input v-model="form.expected_return_at" type="date" :min="form.needed_at || today" :max="oneMonthAfter(form.needed_at || today)" required /><small>每次借用最多一个月；每次延期最多一个月，同一次借用最多延期三次。</small></label>
         <label><span>用途说明 <b>*</b></span><textarea v-model="form.reason" rows="3" required placeholder="请说明借用用途"></textarea></label>
         <p v-if="!devices.length" class="form-error">当前没有可借用的资产。</p>
         <p v-if="error" class="form-error">{{ error }}</p><p v-if="notice" class="form-success">{{ notice }}</p>
@@ -264,11 +254,14 @@ onMounted(load);
             <div><dt>当前位置</dt><dd>{{ asset.location_name || '未设置' }}</dd></div>
             <div><dt>序列号</dt><dd>{{ asset.serial_number || '未设置' }}</dd></div>
             <div><dt>预计归还</dt><dd :class="{ overdue: asset.expected_return_at && asset.expected_return_at < today }">{{ formatDate(asset.expected_return_at) }}</dd></div>
+            <div><dt>本次已延期</dt><dd>{{ asset.loan_extension_count }} / {{ MAX_LOAN_EXTENSIONS }} 次</dd></div>
           </dl>
           <div v-if="pendingExtensionFor(asset.id)" class="extension-pending"><strong>延期待审核</strong><small>申请延期至 {{ formatDate(pendingExtensionFor(asset.id)!.requested_return_at) }}；审核通过前仍按原日期归还。</small><button class="text-button" :disabled="extensionBusy !== null" @click="handleExtension(pendingExtensionFor(asset.id)!, 'cancel')">取消申请</button></div>
+          <div v-else-if="asset.loan_extension_count >= MAX_LOAN_EXTENSIONS" class="extension-pending"><strong>延期次数已达上限</strong><small>同一次借用最多延期三次，请按时归还资产。</small></div>
+          <div v-else-if="asset.expected_return_at && oneMonthAfter(asset.expected_return_at) < today" class="extension-pending"><strong>已超出可延期范围</strong><small>延期最多从原归还日期延长一个月，请联系管理员办理归还。</small></div>
           <form v-else-if="asset.expected_return_at" class="extension-form" @submit.prevent="submitExtension(asset)">
             <strong>申请延期</strong>
-            <label><span>新的预计归还日期</span><input v-model="extensionDates[asset.id]" type="date" :min="nextExtensionDate(asset.expected_return_at)" required /></label>
+            <label><span>新的预计归还日期</span><input v-model="extensionDates[asset.id]" type="date" :min="nextExtensionDate(asset.expected_return_at, today)" :max="oneMonthAfter(asset.expected_return_at)" required /><small>每次最多延长一个月，审核通过后计为一次延期。</small></label>
             <label><span>延期原因</span><textarea v-model="extensionReasons[asset.id]" rows="2" maxlength="500" required placeholder="请说明延期原因"></textarea></label>
             <button class="secondary-button" :disabled="extensionBusy !== null">{{ extensionBusy === asset.id ? '正在提交…' : '提交延期申请' }}</button>
           </form>

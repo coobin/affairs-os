@@ -5,6 +5,7 @@ from decimal import Decimal
 
 from django.contrib.auth import authenticate, get_user_model
 from django.db import transaction
+from django.utils import timezone
 from rest_framework import serializers
 
 from .models import (
@@ -47,6 +48,7 @@ from .department_directory import (
     create_department,
 )
 from .permissions import HIDDEN_SYSTEM_USERNAME, is_hidden_superuser, management_scopes
+from .loan_policy import current_loan_extension_count, validate_loan_extension, validate_loan_period
 from .services import align_asset_tag, generate_asset_tag, perform_asset_action
 
 User = get_user_model()
@@ -483,6 +485,7 @@ class AssetSerializer(serializers.ModelSerializer):
     events = AssetEventSerializer(many=True, read_only=True)
     images = AssetImageSerializer(many=True, read_only=True)
     is_warranty_due = serializers.SerializerMethodField()
+    loan_extension_count = serializers.SerializerMethodField()
 
     class Meta:
         model = Asset
@@ -518,6 +521,7 @@ class AssetSerializer(serializers.ModelSerializer):
             "purchase_cost",
             "warranty_expires_at",
             "expected_return_at",
+            "loan_extension_count",
             "notes",
             "custom_data",
             "last_audited_at",
@@ -550,6 +554,9 @@ class AssetSerializer(serializers.ModelSerializer):
         if not obj.warranty_expires_at:
             return False
         return 0 <= (obj.warranty_expires_at - date.today()).days <= 90
+
+    def get_loan_extension_count(self, obj):
+        return current_loan_extension_count(obj)
 
     def validate_serial_number(self, value):
         value = value.strip()
@@ -748,14 +755,16 @@ class AssetRequestSerializer(serializers.ModelSerializer):
             required_errors["needed_at"] = "请填写领用时间。"
         if required_errors:
             raise serializers.ValidationError(required_errors)
-        if needed_at < date.today():
+        if needed_at < timezone.localdate():
             raise serializers.ValidationError({"needed_at": "领用时间不能早于今天。"})
         if request_type == AssetRequest.RequestType.LOAN and not attrs.get("expected_return_at"):
             raise serializers.ValidationError({"expected_return_at": "借用设备请填写预计归还日期。"})
-        if attrs.get("expected_return_at") and attrs["expected_return_at"] < date.today():
+        if attrs.get("expected_return_at") and attrs["expected_return_at"] < timezone.localdate():
             raise serializers.ValidationError({"expected_return_at": "预计归还日期不能早于今天。"})
         if attrs.get("expected_return_at") and attrs["expected_return_at"] < needed_at:
             raise serializers.ValidationError({"expected_return_at": "预计归还日期不能早于领用时间。"})
+        if request_type == AssetRequest.RequestType.LOAN:
+            validate_loan_period(needed_at, attrs["expected_return_at"])
 
         if item_type == AssetRequest.ItemType.INVENTORY:
             if request_type != AssetRequest.RequestType.ASSIGN:
@@ -817,10 +826,7 @@ class LoanExtensionRequestSerializer(serializers.ModelSerializer):
         reason = attrs["reason"].strip()
         if asset.status != Asset.Status.LOANED or asset.assigned_to_id != self.context["request"].user.pk:
             raise serializers.ValidationError({"asset": "只能为自己借用中的资产申请延期。"})
-        if not asset.expected_return_at:
-            raise serializers.ValidationError({"asset": "当前借用没有预计归还日期，请联系管理员。"})
-        if requested_return_at <= asset.expected_return_at or requested_return_at < date.today():
-            raise serializers.ValidationError({"requested_return_at": "新归还日期必须晚于当前预计归还日期，且不能早于今天。"})
+        validate_loan_extension(asset, requested_return_at, field="requested_return_at")
         if not reason:
             raise serializers.ValidationError({"reason": "请填写延期原因。"})
         attrs["reason"] = reason

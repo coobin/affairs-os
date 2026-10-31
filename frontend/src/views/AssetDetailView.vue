@@ -6,6 +6,7 @@ import AppIcon from "../components/AppIcon.vue";
 import AppModal from "../components/AppModal.vue";
 import PersonSearchSelect from "../components/PersonSearchSelect.vue";
 import StatusPill from "../components/StatusPill.vue";
+import { localDate, MAX_LOAN_EXTENSIONS, nextExtensionDate, oneMonthAfter } from "../loanPolicy";
 import type { Asset, Lookups } from "../types";
 
 const props = defineProps<{
@@ -51,10 +52,21 @@ const availableActions = computed(() => {
     loaned: ["extend", "return", "transfer", "dispose"],
     disposed: [],
   };
-  return rules[asset.value.status] || ["transfer", "dispose"];
+  const actions = rules[asset.value.status] || ["transfer", "dispose"];
+  return actions.filter((action) => action !== "extend" || (
+    asset.value!.loan_extension_count < MAX_LOAN_EXTENSIONS
+    && !!asset.value!.expected_return_at
+    && oneMonthAfter(asset.value!.expected_return_at) >= localDate()
+  ));
 });
 
 const currentAction = computed(() => actionDefinitions[actionType.value]);
+const returnDateMin = computed(() => actionType.value === "extend" && asset.value?.expected_return_at
+  ? nextExtensionDate(asset.value.expected_return_at) : localDate());
+const returnDateMax = computed(() => oneMonthAfter(
+  actionType.value === "extend" && asset.value?.expected_return_at
+    ? asset.value.expected_return_at : localDate(),
+));
 
 function formatDate(value: string | null, withTime = false) {
   if (!value) return "—";
@@ -378,7 +390,8 @@ onBeforeUnmount(clearImagePreviews);
           </label>
           <label v-if="['loan', 'extend'].includes(actionType)">
             <span>{{ actionType === 'extend' ? '新的预计归还日期' : '预计归还日期' }} <b>*</b></span>
-            <input v-model="actionForm.expected_return_at" type="date" required />
+            <input v-model="actionForm.expected_return_at" type="date" :min="returnDateMin" :max="returnDateMax" required />
+            <small>{{ actionType === 'extend' ? `每次延期最多一个月，本次已延期 ${asset.loan_extension_count} / ${MAX_LOAN_EXTENSIONS} 次。` : '每次借用最多一个月，同一次借用最多延期三次。' }}</small>
           </label>
           <label>
             <span>{{ actionType === 'loan' ? '用途说明' : '办理说明' }} <b v-if="actionType === 'loan'">*</b></span>

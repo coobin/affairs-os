@@ -4,9 +4,11 @@ import re
 
 from django.contrib.auth import get_user_model
 from django.db import transaction
+from django.utils import timezone
 from rest_framework.exceptions import ValidationError
 
-from .models import Asset, AssetEvent, AssetNumberSequence, AssetStatus, Location
+from .loan_policy import validate_loan_extension, validate_loan_period
+from .models import Asset, AssetEvent, AssetNumberSequence, AssetStatus, LoanExtensionRequest, Location
 
 User = get_user_model()
 
@@ -130,6 +132,7 @@ def perform_asset_action(
             raise ValidationError({"action": "只有借用中的资产可以办理延期。"})
         if expected_return_at is None:
             raise ValidationError({"expected_return_at": "延期必须填写新的预计归还日期。"})
+        validate_loan_extension(locked, expected_return_at)
         event_action = AssetEvent.Action.EXTENDED
         next_status = locked.status
     else:
@@ -154,8 +157,10 @@ def perform_asset_action(
         raise ValidationError({"expected_return_at": "借用时必须填写预计归还日期。"})
     if action == "loan" and not str(notes or "").strip():
         raise ValidationError({"notes": "借用时必须填写用途说明。"})
-    if expected_return_at and expected_return_at < date.today():
+    if expected_return_at and expected_return_at < timezone.localdate():
         raise ValidationError({"expected_return_at": "预计归还日期不能早于今天。"})
+    if action == "loan":
+        validate_loan_period(timezone.localdate(), expected_return_at)
 
     before_status = locked.status
     before_user = locked.assigned_to
@@ -170,6 +175,14 @@ def perform_asset_action(
     elif action in {"return", "dispose"}:
         locked.assigned_to = None
         locked.expected_return_at = None
+        LoanExtensionRequest.objects.filter(
+            asset=locked, status=LoanExtensionRequest.Status.PENDING,
+        ).update(
+            status=LoanExtensionRequest.Status.CANCELLED,
+            handled_at=timezone.now(),
+            updated_at=timezone.now(),
+            manager_notes="本次借用已结束，延期申请自动取消。",
+        )
 
     if action == "return" and requires_inspection:
         next_status = Asset.Status.INSPECTION

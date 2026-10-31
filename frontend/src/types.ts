@@ -225,6 +225,7 @@ export type Asset = {
   purchase_cost: string | null;
   warranty_expires_at: string | null;
   expected_return_at: string | null;
+  loan_extension_count: number;
   notes: string;
   custom_data: Record<string, unknown>;
   last_audited_at: string | null;
