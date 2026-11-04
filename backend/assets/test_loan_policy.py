@@ -73,7 +73,7 @@ class LoanPolicyTests(TestCase):
             expected_return_at=limit + timedelta(days=1), notes="使用",
         )
         self.assertEqual(rejected.status_code, 400)
-        self.assertIn("每次借用最多一个月", str(rejected.data))
+        self.assertIn("单次借用时间不允许超过一个月", str(rejected.data))
         self.asset.refresh_from_db()
         self.assertEqual(self.asset.status, Asset.Status.AVAILABLE)
         self.assertFalse(self.asset.events.exists())
@@ -90,7 +90,7 @@ class LoanPolicyTests(TestCase):
         }
         rejected = self.client.post("/api/v1/requests/", payload, format="json")
         self.assertEqual(rejected.status_code, 400)
-        self.assertIn("每次借用最多一个月", str(rejected.data))
+        self.assertIn("单次借用时间不允许超过一个月", str(rejected.data))
         created = self.client.post(
             "/api/v1/requests/", {**payload, "expected_return_at": limit}, format="json",
         )

@@ -34,7 +34,7 @@ def current_loan_extension_count(asset: Asset) -> int:
 
 def validate_loan_period(start: date, due: date, field="expected_return_at"):
     if due > one_month_after(start):
-        raise ValidationError({field: "每次借用最多一个月。"})
+        raise ValidationError({field: "单次借用时间不允许超过一个月"})
 
 
 def validate_loan_extension(asset: Asset, due: date, field="expected_return_at"):

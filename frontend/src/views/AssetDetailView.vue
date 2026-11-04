@@ -169,8 +169,12 @@ function openAction(action: string) {
 
 async function submitAction() {
   if (!asset.value) return;
-  actionLoading.value = true;
   actionError.value = "";
+  if (actionType.value === "loan" && actionForm.expected_return_at > returnDateMax.value) {
+    actionError.value = "单次借用时间不允许超过一个月";
+    return;
+  }
+  actionLoading.value = true;
   const payload = {
     action: actionType.value,
     target_user_id: actionForm.target_user_id ? Number(actionForm.target_user_id) : null,
@@ -390,8 +394,9 @@ onBeforeUnmount(clearImagePreviews);
           </label>
           <label v-if="['loan', 'extend'].includes(actionType)">
             <span>{{ actionType === 'extend' ? '新的预计归还日期' : '预计归还日期' }} <b>*</b></span>
-            <input v-model="actionForm.expected_return_at" type="date" :min="returnDateMin" :max="returnDateMax" required />
-            <small>{{ actionType === 'extend' ? `每次延期最多一个月，本次已延期 ${asset.loan_extension_count} / ${MAX_LOAN_EXTENSIONS} 次。` : '每次借用最多一个月，同一次借用最多延期三次。' }}</small>
+            <input v-model="actionForm.expected_return_at" type="date" :min="returnDateMin" :max="actionType === 'extend' ? returnDateMax : undefined" required />
+            <small v-if="actionType === 'extend'">每次延期最多一个月，本次已延期 {{ asset.loan_extension_count }} / {{ MAX_LOAN_EXTENSIONS }} 次。</small>
+            <small v-else-if="actionForm.expected_return_at && actionForm.expected_return_at > returnDateMax" class="form-error">单次借用时间不允许超过一个月</small>
           </label>
           <label>
             <span>{{ actionType === 'loan' ? '用途说明' : '办理说明' }} <b v-if="actionType === 'loan'">*</b></span>

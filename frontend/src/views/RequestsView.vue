@@ -30,6 +30,7 @@ const error = ref("");
 const notice = ref("");
 const managerMode = ref<"manage" | "apply">("manage");
 
+const loanPeriodTooLong = computed(() => !!form.needed_at && !!form.expected_return_at && form.expected_return_at > oneMonthAfter(form.needed_at));
 const isManaging = computed(() => props.canManage && managerMode.value === "manage");
 const pending = computed(() => requests.value.filter((item) => item.status === "pending"));
 const history = computed(() => requests.value.filter((item) => item.status !== "pending"));
@@ -85,6 +86,10 @@ function clearOption() {
 async function submit() {
   error.value = "";
   notice.value = "";
+  if (loanPeriodTooLong.value) {
+    error.value = "单次借用时间不允许超过一个月";
+    return;
+  }
   if (!selectedOption.value) {
     error.value = "请搜索并选择需要借用的资产。";
     return;
@@ -195,7 +200,7 @@ onMounted(load);
           <small v-if="selectedOption" class="selected-request-item"><b>资产</b>{{ selectedOption.description }} · 可借用 {{ selectedOption.available_count }} {{ selectedOption.unit }}</small>
         </label>
         <label><span>借用日期</span><input v-model="form.needed_at" type="date" :min="today" required /></label>
-        <label><span>预计归还 <b>*</b></span><input v-model="form.expected_return_at" type="date" :min="form.needed_at || today" :max="oneMonthAfter(form.needed_at || today)" required /><small>每次借用最多一个月；每次延期最多一个月，同一次借用最多延期三次。</small></label>
+        <label><span>预计归还 <b>*</b></span><input v-model="form.expected_return_at" type="date" :min="form.needed_at || today" required /><small v-if="loanPeriodTooLong" class="form-error">单次借用时间不允许超过一个月</small></label>
         <label><span>用途说明 <b>*</b></span><textarea v-model="form.reason" rows="3" required placeholder="请说明借用用途"></textarea></label>
         <p v-if="!devices.length" class="form-error">当前没有可借用的资产。</p>
         <p v-if="error" class="form-error">{{ error }}</p><p v-if="notice" class="form-success">{{ notice }}</p>
