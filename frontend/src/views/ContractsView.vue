@@ -4,7 +4,7 @@ import { computed, onMounted, reactive, ref } from "vue";
 import { api, ApiError, download } from "../api";
 import AppIcon from "../components/AppIcon.vue";
 import PersonSearchSelect from "../components/PersonSearchSelect.vue";
-import type { Contract, ContractAttachment, ContractType, ExpenseCategory, Lookups, Supplier } from "../types";
+import type { Contract, ContractAttachment, ContractChange, ContractType, ExpenseCategory, Lookups, Supplier } from "../types";
 
 const props = defineProps<{ lookups: Lookups | null; isSuperuser: boolean }>();
 const rows = ref<Contract[]>([]);
@@ -24,6 +24,7 @@ const filters = reactive({
 const dueOnly = ref(initialParams.get("due") === "1");
 
 const showForm = ref(false);
+const saving = ref(false);
 const formMode = ref<"create" | "edit" | "renew">("create");
 const editing = ref<Contract | null>(null);
 const renewingFrom = ref<Contract | null>(null);
@@ -35,10 +36,18 @@ const historyLoading = ref(false);
 const historyError = ref("");
 const changeContract = ref<Contract | null>(null);
 const changeError = ref("");
+const fileInput = ref<HTMLInputElement | null>(null);
 const fileUploading = ref(false);
 const fileError = ref("");
+const fileNotice = ref("");
 const documentType = ref("signed");
 const fileChange = ref("");
+const fileTypes: Record<string, string> = { signed: "盖章扫描件", invoice: "发票", other: "其他" };
+const fileAccept = ".pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.jpg,.jpeg,.png,.webp,.zip,.rar,.7z,.ofd,.wps";
+const maxFileMB = 30;
+const maxFiles = 30;
+type PendingFile = { file: File; documentType: string; changeId: string; error: string };
+const pendingFiles = ref<PendingFile[]>([]);
 const contractReminderDays = new Set([45, 30, 15, 7]);
 
 const form = reactive({
@@ -63,16 +72,32 @@ const activeHistory = computed(() => historyRecords.value[historyIndex.value] ||
 const attachmentGroups = computed(() => {
   if (!selectedContract.value) return [];
   const contract = selectedContract.value;
-  const groups = [{ key: "initial", label: "初始合同文件", files: contract.attachments.filter((file) => !file.change) }];
+  const groups = [{ key: "initial", label: baseArchive(contract), files: contract.attachments.filter((file) => !file.change) }];
   for (const change of [...contract.changes].reverse()) {
     groups.push({
       key: String(change.id),
-      label: `${change.changed_on} · ${change.change_type_label}`,
+      label: changeArchive(change),
       files: contract.attachments.filter((file) => file.change === change.id),
     });
   }
   return groups.filter((group) => group.files.length || group.key === "initial");
 });
+
+function baseArchive(contract: Contract) {
+  return contract.previous_contract ? "本期续签合同" : "初始合同";
+}
+
+function changeArchive(change: ContractChange) {
+  const period = change.change_type === "supplement" && change.new_start_date && change.new_end_date
+    ? `${change.new_start_date} 至 ${change.new_end_date}` : change.changed_on;
+  return `${change.change_type_label} #${change.id} · ${period}`;
+}
+
+function fileArchive(contract: Contract, file: ContractAttachment) {
+  if (!file.change) return baseArchive(contract);
+  const change = contract.changes.find((item) => item.id === file.change);
+  return change ? changeArchive(change) : file.change_label;
+}
 
 function queryPath() {
   const params = new URLSearchParams();
@@ -93,8 +118,9 @@ async function load() {
       api<ExpenseCategory[]>("/expense-categories/"), api<ContractType[]>("/contract-types/"),
       api<{ id: number; code: string; name: string }[]>("/offices/"),
     ]);
-    const refresh = (current: Contract | null) => rows.value.find((item) => item.id === current?.id) || null;
-    if (selectedContract.value) selectedContract.value = refresh(selectedContract.value);
+    // 续签后新合同可能不符合当前列表筛选，仍须保留其文件窗口和重试入口。
+    const refreshed = rows.value.find((item) => item.id === selectedContract.value?.id);
+    if (refreshed && !fileUploading.value) selectedContract.value = refreshed;
   } catch (err) {
     error.value = err instanceof ApiError ? err.message : "合同暂时无法加载。";
   } finally {
@@ -144,6 +170,7 @@ function openForm(item?: Contract) {
 }
 
 function openRenew(item: Contract) {
+  resetFiles();
   formMode.value = "renew";
   editing.value = null;
   renewingFrom.value = item;
@@ -154,6 +181,8 @@ function openRenew(item: Contract) {
 }
 
 async function saveContract() {
+  if (saving.value) return;
+  saving.value = true;
   formError.value = "";
   const { owner, ...formFields } = form;
   const payload = {
@@ -170,11 +199,17 @@ async function saveContract() {
     const path = formMode.value === "renew"
       ? `/contracts/${renewingFrom.value?.id}/renew/`
       : editing.value ? `/contracts/${editing.value.id}/` : "/contracts/";
-    await api(path, { method: editing.value ? "PATCH" : "POST", body: JSON.stringify(payload) });
+    const saved = await api<Contract>(path, { method: editing.value ? "PATCH" : "POST", body: JSON.stringify(payload) });
     showForm.value = false;
+    if (formMode.value === "renew" && pendingFiles.value.length) {
+      selectedContract.value = saved;
+      await uploadFiles(selectedContract.value, "续签合同已建立。");
+    }
     await load();
   } catch (err) {
     formError.value = errorText(err, "合同未保存。");
+  } finally {
+    saving.value = false;
   }
 }
 
@@ -219,11 +254,29 @@ async function deleteContract(item: Contract) {
   }
 }
 
-function openFiles(item: Contract) {
-  selectedContract.value = item;
+function resetFiles() {
   documentType.value = "signed";
   fileChange.value = "";
   fileError.value = "";
+  fileNotice.value = "";
+  pendingFiles.value = [];
+}
+
+function openFiles(item: Contract) {
+  resetFiles();
+  selectedContract.value = item;
+}
+
+function closeForm() {
+  if (saving.value) return;
+  showForm.value = false;
+  resetFiles();
+}
+
+function closeFiles() {
+  if (fileUploading.value) return;
+  selectedContract.value = null;
+  resetFiles();
 }
 
 async function openHistory(item: Contract) {
@@ -241,27 +294,64 @@ async function openHistory(item: Contract) {
   }
 }
 
-async function uploadFiles(event: Event) {
-  if (!selectedContract.value) return;
+function selectFiles(event: Event) {
   const input = event.target as HTMLInputElement;
   const files = Array.from(input.files || []);
-  if (!files.length) return;
+  input.value = "";
+  if (!files.length || fileUploading.value || (showForm.value && saving.value)) return;
+  const contract = selectedContract.value;
+  const available = maxFiles - (contract?.attachments.length || 0) - pendingFiles.value.length;
+  fileNotice.value = "";
+  fileError.value = "";
+  if (files.length > available) {
+    fileError.value = `每份合同最多保存 ${maxFiles} 个文件，还可选择 ${available} 个。本次未添加文件。`;
+    return;
+  }
+  const batch: PendingFile[] = [];
+  for (const file of files) {
+    const ext = file.name.slice(file.name.lastIndexOf(".")).toLowerCase();
+    let problem = "";
+    if (!fileAccept.split(",").includes(ext)) problem = "格式不支持";
+    else if (!file.size) problem = "内容为空";
+    else if (file.size > maxFileMB * 1024 * 1024) problem = `超过 ${maxFileMB} MB`;
+    else if ([...pendingFiles.value, ...batch].some(({ file: other }) =>
+      file.name === other.name && file.size === other.size && file.lastModified === other.lastModified
+    )) problem = "已选中";
+    if (problem) {
+      fileError.value = `“${file.name}”${problem}，本次选择未添加，请重新选择。`;
+      return;
+    }
+    batch.push({ file, documentType: documentType.value, changeId: fileChange.value, error: "" });
+  }
+  pendingFiles.value.push(...batch);
+  if (contract) void uploadFiles(contract);
+}
+
+async function uploadFiles(contract: Contract, prefix = "") {
+  if (fileUploading.value || !pendingFiles.value.length) return;
   fileUploading.value = true;
   fileError.value = "";
+  const batch = pendingFiles.value;
+  const failed: PendingFile[] = [];
   try {
-    for (const file of files) {
+    for (const [index, item] of batch.entries()) {
+      fileNotice.value = `${prefix}正在上传 ${index + 1}/${batch.length} · ${fileTypes[item.documentType]} · ${item.file.name}`;
       const body = new FormData();
-      body.append("file", file);
-      body.append("document_type", documentType.value);
-      if (fileChange.value) body.append("change_id", fileChange.value);
-      await api(`/contracts/${selectedContract.value.id}/files/`, { method: "POST", body });
+      body.append("file", item.file);
+      body.append("document_type", item.documentType);
+      if (item.changeId) body.append("change_id", item.changeId);
+      try {
+        const attachment = await api<ContractAttachment>(`/contracts/${contract.id}/files/`, { method: "POST", body });
+        contract.attachments.unshift(attachment);
+      } catch (err) {
+        item.error = errorText(err, "合同文件上传失败，请重试。");
+        failed.push(item);
+      }
     }
-    await load();
-  } catch (err) {
-    fileError.value = err instanceof ApiError ? err.message : "合同文件上传失败，请重试。";
+    pendingFiles.value = failed;
+    fileNotice.value = `${prefix}已上传 ${batch.length - failed.length}/${batch.length} 个文件。`;
   } finally {
     fileUploading.value = false;
-    input.value = "";
   }
 }
 
@@ -270,10 +360,13 @@ async function downloadFile(file: ContractAttachment) {
   catch { fileError.value = "合同文件暂时无法下载，请重试。"; }
 }
 
-async function deleteFile(file: ContractAttachment) {
+async function deleteFile(contract: Contract, file: ContractAttachment) {
   if (!window.confirm(`确认删除“${file.original_name}”？`)) return;
-  try { await api(file.content_url, { method: "DELETE" }); await load(); }
-  catch (err) { fileError.value = err instanceof ApiError ? err.message : "合同文件删除失败，请重试。"; }
+  try {
+    await api(file.content_url, { method: "DELETE" });
+    contract.attachments = contract.attachments.filter((item) => item.id !== file.id);
+    fileNotice.value = "";
+  } catch (err) { fileError.value = err instanceof ApiError ? err.message : "合同文件删除失败，请重试。"; }
 }
 
 function money(value: string | number) {
@@ -331,9 +424,9 @@ onMounted(load);
       <div v-if="!rows.length && !loading" class="empty-state large">没有符合条件的合同。可以调整搜索条件或登记新合同。</div>
     </section>
 
-    <div v-if="showForm" class="modal-backdrop" @click.self="showForm = false">
+    <div v-if="showForm" class="modal-backdrop" @click.self="closeForm">
       <form class="modal-panel admin-form-modal contract-form-modal" @submit.prevent="saveContract">
-        <header><div><p class="eyebrow">{{ formMode === 'renew' ? `续签自 ${renewingFrom?.contract_no}` : '合同台账' }}</p><h2>{{ formMode === 'edit' ? '编辑合同基础资料' : formMode === 'renew' ? '建立下一期合同' : '登记行政合同' }}</h2></div><button type="button" class="icon-button" @click="showForm = false">×</button></header>
+        <header><div><p class="eyebrow">{{ formMode === 'renew' ? `续签自 ${renewingFrom?.contract_no}` : '合同台账' }}</p><h2>{{ formMode === 'edit' ? '编辑合同基础资料' : formMode === 'renew' ? '建立下一期合同' : '登记行政合同' }}</h2></div><button type="button" class="icon-button" :disabled="saving" @click="closeForm">×</button></header>
         <div class="contract-form-body">
           <p v-if="formError" class="form-error">{{ formError }}</p>
           <p v-if="formMode === 'edit'" class="modal-guidance">这里可以直接修正合同资料；需要保留调整前后记录时，仍可使用“登记变更”。</p>
@@ -350,6 +443,25 @@ onMounted(load);
               <label v-if="props.isSuperuser"><span>负责人</span><PersonSearchSelect v-model="form.owner" :users="lookups?.users || []" /></label>
               <label v-else><span>负责人</span><input :value="editing?.owner_name || renewingFrom?.owner_name || '当前管理员（自动）'" disabled /><small>普通管理员登记的合同自动归本人负责</small></label>
               <label><span>状态</span><select v-model="form.status"><option value="draft">草稿</option><option value="active">履行中</option><option value="expired">已到期未处理</option><option value="completed">已完成</option><option value="terminated">已终止</option></select></label>
+            </div>
+          </section>
+          <section v-if="formMode === 'renew'" class="contract-form-section renewal-files">
+            <header>
+              <div><strong>续签附件{{ pendingFiles.length ? `（${pendingFiles.length}）` : '' }}</strong>
+                <span>保存后归入新一期合同，原件保留在上一期。可多选，单个文件不超过 {{ maxFileMB }} MB。</span>
+              </div>
+              <button type="button" class="secondary-button" :disabled="saving" @click="fileInput?.click()">
+                <AppIcon name="upload" :size="16" />{{ pendingFiles.length ? '继续添加' : '选择附件' }}
+              </button>
+              <input ref="fileInput" hidden type="file" multiple :accept="fileAccept" :disabled="saving" @change="selectFiles" />
+            </header>
+            <p v-if="fileError" class="form-error" role="alert">{{ fileError }}</p>
+            <div v-for="(item, index) in pendingFiles" :key="index" class="renewal-file-row">
+              <div><strong>{{ item.file.name }}</strong><small>{{ fileSize(item.file.size) }}</small></div>
+              <select v-model="item.documentType" :aria-label="`${item.file.name} 的文件类别`" :disabled="saving">
+                <option v-for="(label, value) in fileTypes" :key="value" :value="value">{{ label }}</option>
+              </select>
+              <button type="button" class="text-button danger" :disabled="saving" @click="pendingFiles.splice(index, 1); fileError = ''">移除</button>
             </div>
           </section>
           <section class="contract-form-section">
@@ -375,7 +487,7 @@ onMounted(load);
             </div>
           </section>
         </div>
-        <footer class="contract-form-footer"><button type="button" class="secondary-button" @click="showForm = false">取消</button><button class="primary-button">{{ formMode === 'renew' ? '建立续签合同' : '保存合同' }}</button></footer>
+        <footer class="contract-form-footer"><button type="button" class="secondary-button" :disabled="saving" @click="closeForm">取消</button><button class="primary-button" :disabled="saving">{{ saving ? '正在保存…' : formMode === 'renew' ? '建立续签合同' : '保存合同' }}</button></footer>
       </form>
     </div>
 
@@ -399,7 +511,7 @@ onMounted(load);
           </template>
           <label class="wide"><span>变更说明</span><textarea v-model="changeForm.notes" required :placeholder="changeForm.change_type === 'supplement' ? '说明补充协议的具体约定' : '说明延期、调价、终止或补充约定的原因'"></textarea></label>
         </div>
-        <p v-if="changeForm.change_type === 'supplement'" class="modal-guidance supplement-hint">将自动生成附属合同编号 {{ changeContract.contract_no }}-S…，名称沿用母合同，登记后可在列表中查看。</p>
+        <p v-if="changeForm.change_type === 'supplement'" class="modal-guidance supplement-hint">将自动生成附属合同编号 {{ changeContract.contract_no }}-S…，名称沿用母合同，登记后可在合同历史的“附属合同”中查看。</p>
         <button class="primary-button full">保存变更记录</button>
       </form>
     </div>
@@ -435,25 +547,44 @@ onMounted(load);
             <p v-if="activeHistory.notes" class="history-notes"><strong>合同备注</strong>{{ activeHistory.notes }}</p>
             <section class="history-section"><header><div><strong>变更记录</strong><span>延期、调价、补充协议与终止记录</span></div><b>{{ activeHistory.changes.length }}</b></header><div v-if="activeHistory.changes.length" class="history-change-list"><article v-for="change in activeHistory.changes" :key="change.id"><div><strong>{{ change.change_type_label }}</strong><time>{{ change.changed_on }}</time></div><p>{{ change.notes }}</p><small v-if="change.change_type === 'supplement'">补充金额：{{ money(change.new_amount || 0) }} · 补充期间：{{ change.new_start_date || '—' }} 至 {{ change.new_end_date || '—' }}</small><small v-else-if="change.new_end_date">结束日期：{{ change.old_end_date || '—' }} → {{ change.new_end_date }}</small><small v-else-if="change.new_amount">合同金额：{{ money(change.old_amount || 0) }} → {{ money(change.new_amount) }}</small></article></div><p v-else class="history-compact-empty">本期合同没有变更记录。</p></section>
             <section v-if="activeHistory.supplement_contracts.length" class="history-section"><header><div><strong>附属合同</strong><span>登记于本合同的补充协议</span></div><b>{{ activeHistory.supplement_contracts.length }}</b></header><div class="history-change-list"><article v-for="item in activeHistory.supplement_contracts" :key="item.id"><div><strong>{{ item.contract_no }}</strong><time>{{ item.start_date || '—' }} 至 {{ item.end_date || '—' }}</time></div><p>{{ item.name }}</p><small>补充金额：{{ money(item.amount) }} · {{ item.status_label }}</small></article></div></section>
-            <section class="history-section"><header><div><strong>合同文件</strong><span>原件、扫描件与本期补充文件</span></div><b>{{ activeHistory.attachments.length }}</b></header><div v-if="activeHistory.attachments.length" class="history-file-list"><button v-for="file in activeHistory.attachments" :key="file.id" @click="downloadFile(file)"><span class="file-kind">{{ file.original_name.split('.').pop()?.slice(0, 4).toUpperCase() }}</span><span><strong>{{ file.original_name }}</strong><small>{{ file.change_label }} · {{ fileSize(file.size_bytes) }}</small></span><AppIcon name="download" :size="16" /></button></div><p v-else class="history-compact-empty">本期合同没有归档文件。</p></section>
+            <section class="history-section"><header><div><strong>合同文件</strong><span>原件、扫描件与本期补充文件</span></div><b>{{ activeHistory.attachments.length }}</b></header><div v-if="activeHistory.attachments.length" class="history-file-list"><button v-for="file in activeHistory.attachments" :key="file.id" @click="downloadFile(file)"><span class="file-kind">{{ file.original_name.split('.').pop()?.slice(0, 4).toUpperCase() }}</span><span><strong>{{ file.original_name }}</strong><small>{{ fileArchive(activeHistory, file) }} · {{ file.document_type_label }} · {{ fileSize(file.size_bytes) }}</small></span><AppIcon name="download" :size="16" /></button></div><p v-else class="history-compact-empty">本期合同没有归档文件。</p></section>
           </section>
         </div>
       </section>
     </div>
 
-    <div v-if="selectedContract" class="modal-backdrop" @click.self="selectedContract = null">
+    <div v-if="selectedContract" class="modal-backdrop" @click.self="!pendingFiles.length && closeFiles()">
       <section class="modal-panel file-vault-modal">
-        <header><div><p class="eyebrow">合同文件 · {{ selectedContract.contract_no }}</p><h2>{{ selectedContract.name }}</h2></div><button type="button" class="icon-button" @click="selectedContract = null">×</button></header>
+        <header><div><p class="eyebrow">合同文件 · {{ selectedContract.contract_no }}</p><h2>{{ selectedContract.name }}</h2></div><button type="button" class="icon-button" :disabled="fileUploading" @click="closeFiles">×</button></header>
         <div class="contract-upload-desk contract-upload-versioned">
-          <label><span>归档位置</span><select v-model="fileChange"><option value="">初始合同</option><option v-for="change in [...selectedContract.changes].reverse()" :key="change.id" :value="change.id">{{ change.changed_on }} · {{ change.change_type_label }}</option></select></label>
-          <label><span>文件类别</span><select v-model="documentType"><option value="signed">盖章扫描件</option><option value="invoice">发票</option><option value="other">其他</option></select></label>
-          <label class="primary-button contract-file-picker"><AppIcon name="upload" :size="18" />{{ fileUploading ? '正在上传…' : '选择合同文件' }}<input type="file" multiple :disabled="fileUploading" accept=".pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.jpg,.jpeg,.png,.webp,.zip,.rar,.7z,.ofd,.wps" @change="uploadFiles" /></label>
+          <label><span>归档位置</span>
+            <select v-model="fileChange" :disabled="fileUploading || !!pendingFiles.length">
+              <option value="">{{ baseArchive(selectedContract) }}</option>
+              <option v-for="change in [...selectedContract.changes].reverse()" :key="change.id" :value="String(change.id)">{{ changeArchive(change) }}</option>
+            </select>
+          </label>
+          <label><span>文件类别</span>
+            <select v-model="documentType" :disabled="fileUploading || !!pendingFiles.length">
+              <option v-for="(label, value) in fileTypes" :key="value" :value="value">{{ label }}</option>
+            </select>
+          </label>
+          <button type="button" class="primary-button contract-file-picker" :disabled="fileUploading || !!pendingFiles.length" @click="fileInput?.click()">
+            <AppIcon name="upload" :size="18" />{{ fileUploading ? '正在上传…' : '选择合同文件' }}
+          </button>
+          <input ref="fileInput" hidden type="file" multiple :accept="fileAccept" :disabled="fileUploading" @change="selectFiles" />
+          <small>选择后立即上传，可多选，单个文件不超过 {{ maxFileMB }} MB。已归档 {{ selectedContract.attachments.length }}/{{ maxFiles }} 个文件。</small>
         </div>
-        <p v-if="fileError" class="form-error file-vault-error">{{ fileError }}</p>
+        <p v-if="fileNotice" class="file-upload-notice" role="status">{{ fileNotice }}</p>
+        <p v-if="fileError" class="form-error file-vault-error" role="alert">{{ fileError }}</p>
+        <div v-if="pendingFiles.length && !fileUploading" class="file-vault-error" role="alert">
+          <p v-for="(item, index) in pendingFiles" :key="index" class="form-error">{{ item.file.name }} · {{ fileTypes[item.documentType] }} · {{ item.error }}</p>
+          <button class="secondary-button" @click="uploadFiles(selectedContract)">重试失败的 {{ pendingFiles.length }} 个文件</button>
+          <button class="text-button" @click="pendingFiles = []; fileNotice = ''">放弃重试</button>
+        </div>
         <div v-if="selectedContract.attachments.length" class="contract-file-groups">
-          <section v-for="group in attachmentGroups" :key="group.key"><header><strong>{{ group.label }}</strong><span>{{ group.files.length }} 个文件</span></header><div class="contract-file-list"><article v-for="file in group.files" :key="file.id"><span class="file-kind">{{ file.original_name.split('.').pop()?.slice(0, 4).toUpperCase() }}</span><div><strong>{{ file.original_name }}</strong><small>{{ file.document_type_label }} · {{ fileSize(file.size_bytes) }} · {{ file.uploaded_by_name }}</small></div><button class="secondary-button" @click="downloadFile(file)"><AppIcon name="download" :size="16" />下载</button><button class="text-button danger" @click="deleteFile(file)">删除</button></article></div></section>
+          <section v-for="group in attachmentGroups" :key="group.key"><header><strong>{{ group.label }}</strong><span>{{ group.files.length }} 个文件</span></header><div class="contract-file-list"><article v-for="file in group.files" :key="file.id"><span class="file-kind">{{ file.original_name.split('.').pop()?.slice(0, 4).toUpperCase() }}</span><div><strong>{{ file.original_name }}</strong><small>{{ file.document_type_label }} · {{ fileSize(file.size_bytes) }} · {{ file.uploaded_by_name }}</small></div><button class="secondary-button" @click="downloadFile(file)"><AppIcon name="download" :size="16" />下载</button><button class="text-button danger" :disabled="fileUploading" @click="deleteFile(selectedContract, file)">删除</button></article></div></section>
         </div>
-        <div v-else class="file-vault-empty"><strong>还没有合同文件</strong></div>
+        <div v-else-if="!fileUploading && !pendingFiles.length" class="file-vault-empty"><strong>还没有合同文件</strong></div>
       </section>
     </div>
   </div>

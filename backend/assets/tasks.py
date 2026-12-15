@@ -12,7 +12,7 @@ from django.utils import timezone
 
 from .models import Asset, Contract, EmailNotification, Vehicle
 from .permissions import HIDDEN_SYSTEM_USERNAME, is_hidden_superuser
-from .contract_reminders import expiry_reminder_stage
+from .contract_reminders import contracts_for_expiry, expiry_reminder_stage
 
 
 User = get_user_model()
@@ -97,7 +97,7 @@ def sync_ldap_directory():
 @shared_task
 def send_daily_operational_notifications():
     today = timezone.localdate()
-    Contract.objects.filter(
+    contracts_for_expiry().filter(
         status=Contract.Status.ACTIVE,
         end_date__lt=today,
     ).update(status=Contract.Status.EXPIRED, updated_at=timezone.now())
@@ -238,10 +238,7 @@ def send_daily_operational_notifications():
             )
 
     contract_due = []
-    for contract in Contract.objects.filter(
-        status__in=[Contract.Status.ACTIVE, Contract.Status.EXPIRED],
-        end_date__isnull=False,
-    ).select_related("owner", "supplier"):
+    for contract in contracts_for_expiry().select_related("owner", "supplier"):
         reminder_stage = expiry_reminder_stage(contract.end_date, today)
         if not reminder_stage:
             continue

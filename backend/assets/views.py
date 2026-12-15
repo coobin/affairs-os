@@ -38,7 +38,7 @@ from .imports import (
     summarize_import,
     summarize_inventory_import,
 )
-from .contract_reminders import expiry_reminder_dates
+from .contract_reminders import close_supplements, expiry_reminder_dates
 from .models import (
     Asset,
     AssetCategory,
@@ -147,7 +147,7 @@ CONTRACT_FILE_EXTENSIONS = {
     ".jpg", ".jpeg", ".png", ".webp", ".zip", ".rar", ".7z", ".ofd", ".wps",
 }
 ASSET_IMAGE_MAX_BYTES = 10 * 1024 * 1024
-CONTRACT_FILE_MAX_BYTES = 100 * 1024 * 1024
+CONTRACT_FILE_MAX_BYTES = 30 * 1024 * 1024
 SUPPLIER_FILE_EXTENSIONS = {".pdf", ".jpg", ".jpeg", ".png", ".webp"}
 SUPPLIER_FILE_MAX_BYTES = 20 * 1024 * 1024
 
@@ -2042,6 +2042,9 @@ class ContractViewSet(viewsets.ModelViewSet):
                 Q(end_date__lte=today)
                 | Q(end_date__in=expiry_reminder_dates(today))
             )
+        if self.action == "renew":
+            # 在检查下一期是否存在之前锁住母合同，防止重复提交生成两期。
+            return queryset.select_for_update(of=("self",))
         return queryset.distinct()
 
     def perform_create(self, serializer):
@@ -2050,11 +2053,15 @@ class ContractViewSet(viewsets.ModelViewSet):
         else:
             serializer.save(owner=self.request.user)
 
+    @transaction.atomic
     def perform_update(self, serializer):
+        previous_status = serializer.instance.status
         if is_hidden_superuser(self.request.user):
-            serializer.save()
+            contract = serializer.save()
         else:
-            serializer.save(owner=self.request.user)
+            contract = serializer.save(owner=self.request.user)
+        if contract.status != previous_status:
+            close_supplements(contract)
 
     @action(detail=True, methods=["get"], url_path="history")
     def history(self, request, pk=None):
@@ -2072,20 +2079,21 @@ class ContractViewSet(viewsets.ModelViewSet):
         return Response(self.get_serializer(chain, many=True).data)
 
     @action(detail=True, methods=["post"], url_path="renew")
+    @transaction.atomic
     def renew(self, request, pk=None):
         previous = self.get_object()
         if previous.renewal_contracts.exists():
             return Response({"message": "这份合同已经生成续签合同，请进入续签合同继续处理。"}, status=400)
         serializer = self.get_serializer(data=request.data)
         serializer.is_valid(raise_exception=True)
-        with transaction.atomic():
-            save_kwargs = {"previous_contract": previous}
-            if not is_hidden_superuser(request.user):
-                save_kwargs["owner"] = request.user
-            renewed = serializer.save(**save_kwargs)
-            if previous.status not in {Contract.Status.COMPLETED, Contract.Status.TERMINATED}:
-                previous.status = Contract.Status.COMPLETED
-                previous.save(update_fields=["status", "updated_at"])
+        save_kwargs = {"previous_contract": previous}
+        if not is_hidden_superuser(request.user):
+            save_kwargs["owner"] = request.user
+        renewed = serializer.save(**save_kwargs)
+        if previous.status not in {Contract.Status.COMPLETED, Contract.Status.TERMINATED}:
+            previous.status = Contract.Status.COMPLETED
+            previous.save(update_fields=["status", "updated_at"])
+        close_supplements(previous)
         return Response(self.get_serializer(renewed).data, status=201)
 
     @action(detail=True, methods=["post"], url_path="changes")
@@ -2122,6 +2130,8 @@ class ContractViewSet(viewsets.ModelViewSet):
             ):
                 contract.status = Contract.Status.ACTIVE
             contract.save()
+            if data["change_type"] == ContractChange.ChangeType.TERMINATION:
+                close_supplements(contract)
         return Response(ContractChangeSerializer(change).data, status=201)
 
     def _register_supplement_change(self, parent, data, user):

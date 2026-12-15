@@ -4218,8 +4218,7 @@ label b {
   cursor: pointer;
 }
 
-.compact-upload input,
-.contract-file-picker input {
+.compact-upload input {
   position: absolute;
   width: 1px;
   height: 1px;
@@ -4416,6 +4415,7 @@ label b {
 }
 
 .contract-upload-desk > small {
+  grid-column: 1 / -1;
   align-self: center;
   color: var(--ink-soft);
   font-size: 11px;
@@ -4424,6 +4424,67 @@ label b {
 
 .file-vault-error {
   margin: 16px 24px 0;
+  overflow-wrap: anywhere;
+}
+
+.file-vault-error .text-button {
+  margin-left: 12px;
+}
+
+.file-upload-notice {
+  margin: 14px 24px 0;
+  color: var(--contract-blue);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.renewal-files > header,
+.renewal-file-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.renewal-files > header > div > span {
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.renewal-files button {
+  flex-shrink: 0;
+  min-height: 34px;
+  padding: 6px 10px;
+  font-size: 12px;
+}
+
+.renewal-files .form-error {
+  margin: 10px 14px;
+  overflow-wrap: anywhere;
+}
+
+.renewal-file-row {
+  padding: 9px 14px;
+  border-top: 1px solid var(--line);
+  font-size: 12px;
+}
+
+.renewal-file-row > div {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.renewal-file-row small {
+  display: block;
+  margin-top: 3px;
+  color: var(--muted);
+}
+
+.renewal-file-row select {
+  width: auto;
+  min-height: 34px;
+  padding: 5px 8px;
 }
 
 .contract-file-list {
@@ -4459,6 +4520,7 @@ label b {
 .contract-file-list article > div strong,
 .contract-file-list article > div small {
   display: block;
+  overflow-wrap: anywhere;
 }
 
 /* Contract register: a dense ledger with the lifecycle visible in every row. */
@@ -4540,10 +4602,11 @@ label b {
 .history-change-list { padding: 0 13px; }.history-change-list article { padding: 11px 0; border-bottom: 1px solid var(--line); }.history-change-list article:last-child { border-bottom: 0; }.history-change-list article > div { display: flex; justify-content: space-between; }.history-change-list time, .history-change-list small { color: var(--muted); font-size: 9px; }.history-change-list p { margin: 5px 0; color: #425b6a; font-size: 11px; }.history-change-list small { display: block; }
 .history-file-list { display: grid; padding: 5px 13px; }.history-file-list button { display: grid; grid-template-columns: 32px minmax(0, 1fr) 18px; align-items: center; gap: 10px; padding: 8px 0; border-bottom: 1px solid var(--line); background: transparent; color: #426070; text-align: left; cursor: pointer; }.history-file-list button:last-child { border-bottom: 0; }.history-file-list .file-kind { width: 30px; height: 34px; padding-bottom: 5px; font-size: 7px; }.history-file-list button span, .history-file-list button strong, .history-file-list button small { display: block; min-width: 0; }.history-file-list button strong { overflow: hidden; color: var(--contract-ink); font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }.history-file-list button small { margin-top: 2px; color: var(--muted); font-size: 9px; }
 .history-compact-empty { margin: 0; padding: 15px 13px; color: var(--muted); font-size: 11px; }
-.contract-upload-versioned { grid-template-columns: minmax(165px, .8fr) minmax(165px, .8fr) auto; }
-.contract-upload-versioned > label { display: grid; gap: 6px; }
+.contract-upload-versioned { grid-template-columns: minmax(0, 1fr) 145px auto; }
+.contract-upload-versioned > label { display: grid; gap: 6px; min-width: 0; }
+.contract-upload-versioned select { min-width: 0; width: 100%; text-overflow: ellipsis; }
 .contract-upload-versioned > label > span { color: var(--muted); font-size: 11px; font-weight: 800; }
-.contract-file-groups { display: grid; gap: 18px; }
+.contract-file-groups { display: grid; gap: 14px; margin: 16px clamp(10px, 3vw, 24px) 22px; }
 .contract-file-groups > section { overflow: hidden; border: 1px solid var(--line); border-radius: 14px; }
 .contract-file-groups > section > header { display: flex; justify-content: space-between; padding: 11px 14px; background: #f2f6f8; color: var(--contract-ink); }
 .contract-file-groups > section > header span { color: var(--muted); font-size: 11px; }

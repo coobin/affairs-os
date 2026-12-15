@@ -2343,6 +2343,35 @@ class EmailNotificationTests(TestCase):
         contract.refresh_from_db()
         self.assertEqual(contract.status, Contract.Status.EXPIRED)
 
+    def test_contract_reminder_skips_covered_supplements_but_keeps_independent_terms(self):
+        today = timezone.localdate()
+        parent = Contract.objects.create(
+            contract_no="OLD", name="旧合同", status=Contract.Status.COMPLETED,
+            end_date=today - timedelta(days=2),
+        )
+        for suffix, days in [("S01", -2), ("S02", -3), ("S03", -1)]:
+            Contract.objects.create(
+                contract_no=f"OLD-{suffix}", name=suffix, owner=self.requester,
+                status=Contract.Status.EXPIRED, supplement_of=parent,
+                end_date=today + timedelta(days=days),
+            )
+        current = Contract.objects.create(
+            contract_no="NEW", name="新合同", previous_contract=parent,
+            status=Contract.Status.ACTIVE, end_date=today + timedelta(days=90),
+        )
+        Contract.objects.create(
+            contract_no="NEW-S01", name="新协议", owner=self.requester, supplement_of=current,
+            status=Contract.Status.ACTIVE, end_date=today,
+        )
+
+        result = send_daily_operational_notifications()
+        self.assertEqual(result["contract_due"], 2)
+        messages = EmailNotification.objects.filter(event_type="contract_expiry")
+        self.assertCountEqual(
+            [item.body.splitlines()[0] for item in messages],
+            ["合同编号：OLD-S03", "合同编号：NEW-S01"],
+        )
+
     def test_vehicle_due_email_uses_fixed_milestones_and_daily_overdue(self):
         custodian = User.objects.create_user(
             "vehicle-reminder-custodian",
@@ -2551,6 +2580,20 @@ class AdministrativePhaseTests(TestCase):
         storage_delete.assert_called_once_with(attachment.remote_path)
         self.assertFalse(ContractAttachment.objects.filter(pk=attachment.pk).exists())
 
+    @patch("assets.views.nextcloud_storage.upload")
+    def test_contract_file_size_limit_is_inclusive(self, storage_upload):
+        self.client.force_authenticate(self.admin)
+        contract = Contract.objects.create(contract_no="HT-LIMIT", name="附件大小测试")
+        url = f"/api/v1/contracts/{contract.pk}/files/"
+        limit = 30 * 1024 * 1024
+        for size, expected in [(limit, 201), (limit + 1, 400)]:
+            upload = SimpleUploadedFile("附件.pdf", b"x" * size, content_type="application/pdf")
+            response = self.client.post(url, {"file": upload}, format="multipart")
+            self.assertEqual(response.status_code, expected)
+        self.assertIn("30MB", response.data["message"])
+        storage_upload.assert_called_once()
+        self.assertEqual(contract.attachments.get().size_bytes, limit)
+
     def test_contract_dates_and_amount_can_be_edited_directly_or_with_change_history(self):
         self.client.force_authenticate(self.admin)
         contract = Contract.objects.create(
@@ -2634,6 +2677,55 @@ class AdministrativePhaseTests(TestCase):
             [row["contract_no"] for row in history.data],
             [previous.contract_no, successor.contract_no, latest.contract_no],
         )
+
+    def test_renew_closes_only_unresolved_supplements_within_previous_term(self):
+        self.client.force_authenticate(self.admin)
+        previous = Contract.objects.create(
+            contract_no="HT-OLD", name="原合同", status=Contract.Status.EXPIRED,
+            end_date=date(2026, 12, 8),
+        )
+        for i, (status, end) in enumerate([
+            ("expired", previous.end_date), ("active", date(2026, 12, 7)),
+            ("active", date(2027, 1, 1)), ("active", None),
+            ("terminated", previous.end_date), ("draft", previous.end_date),
+        ]):
+            Contract.objects.create(
+                contract_no=f"HT-OLD-S{i}", name="补充协议", supplement_of=previous,
+                status=status, end_date=end,
+            )
+        url = f"/api/v1/contracts/{previous.pk}/renew/"
+        payload = {"contract_no": "HT-NEW", "name": "新合同", "status": "active"}
+        renewed = self.client.post(url, payload, format="json")
+        self.assertEqual(renewed.status_code, 201)
+        self.assertEqual(
+            list(previous.supplement_contracts.order_by("id").values_list("status", flat=True)),
+            ["completed", "completed", "active", "active", "terminated", "draft"],
+        )
+        duplicate = self.client.post(url, {**payload, "contract_no": "HT-DUP"}, format="json")
+        self.assertEqual(duplicate.status_code, 400)
+        self.assertEqual(previous.renewal_contracts.count(), 1)
+
+    def test_closing_parent_directly_or_by_termination_updates_supplements(self):
+        self.client.force_authenticate(self.admin)
+        for status in ("completed", "terminated"):
+            parent = Contract.objects.create(
+                contract_no=f"HT-{status}", name="母合同", status="active", end_date=date(2026, 12, 8),
+            )
+            child = Contract.objects.create(
+                contract_no=f"HT-{status}-S01", name="补充协议", status="active",
+                supplement_of=parent, end_date=parent.end_date,
+            )
+            url = f"/api/v1/contracts/{parent.pk}/"
+            if status == "completed":
+                response = self.client.patch(url, {"status": status}, format="json")
+                self.assertEqual(response.status_code, 200)
+            else:
+                response = self.client.post(
+                    f"{url}changes/", {"change_type": "termination", "notes": "提前终止"}, format="json",
+                )
+                self.assertEqual(response.status_code, 201)
+            child.refresh_from_db()
+            self.assertEqual(child.status, status)
 
     def test_contract_change_error_keeps_contract_untouched(self):
         self.client.force_authenticate(self.admin)
