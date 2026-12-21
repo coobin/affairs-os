@@ -349,6 +349,25 @@ class AssetApiTests(TestCase):
         self.assertEqual(asset_list.data["count"], 1)
         self.assertEqual(asset_list.data["results"][0]["id"], overdue.id)
 
+    def test_dashboard_includes_pending_loan_extension_reviews(self):
+        self.asset.status = Asset.Status.LOANED
+        self.asset.assigned_to = self.employee
+        self.asset.expected_return_at = timezone.localdate() + timedelta(days=3)
+        self.asset.save(update_fields=["status", "assigned_to", "expected_return_at", "updated_at"])
+        extension = LoanExtensionRequest.objects.create(
+            asset=self.asset,
+            requester=self.employee,
+            original_return_at=self.asset.expected_return_at,
+            requested_return_at=self.asset.expected_return_at + timedelta(days=7),
+            reason="项目继续使用",
+        )
+
+        response = self.client.get("/api/v1/dashboard/")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["admin_tasks"]["pending_loan_extensions"], 1)
+        self.assertEqual(extension.status, LoanExtensionRequest.Status.PENDING)
+
     def test_action_endpoint_assigns_asset(self):
         department = Department.objects.create(name="研发部", code="RND")
         EmployeeProfile.objects.create(user=self.employee, employee_no="E001", department=department)

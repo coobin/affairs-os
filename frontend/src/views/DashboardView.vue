@@ -30,6 +30,12 @@ const taskItems = computed(() => {
       path: "/assets?status=loaned&overdue=1",
       hot: true,
     });
+    items.push({
+      label: "借用延期待审核",
+      hint: "处理借用人的延期申请",
+      count: data.value.admin_tasks.pending_loan_extensions,
+      path: "/requests",
+    });
   }
   if (props.scopes.includes("contracts")) {
     items.push({

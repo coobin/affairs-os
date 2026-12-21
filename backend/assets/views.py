@@ -665,6 +665,11 @@ class DashboardView(APIView):
                 | Q(insurance_expires_at__in=reminder_dates)
                 | Q(inspection_expires_at__in=reminder_dates)
             ).exclude(status=Vehicle.Status.RETIRED)
+        pending_loan_extensions = (
+            LoanExtensionRequest.objects.filter(status=LoanExtensionRequest.Status.PENDING).count()
+            if user_can_manage(request.user, "assets")
+            else 0
+        )
         return Response(
             {
                 "summary": {
@@ -678,6 +683,7 @@ class DashboardView(APIView):
                 },
                 "admin_tasks": {
                     "pending_vehicle_dispatches": VehicleDispatch.objects.filter(status=VehicleDispatch.Status.PENDING).count() if user_can_manage(request.user, "vehicles") else 0,
+                    "pending_loan_extensions": pending_loan_extensions,
                     "vehicle_insurance_due": vehicle_insurance_due.count(),
                     "pending_purchase_requests": PurchaseRequest.objects.filter(status=PurchaseRequest.Status.PENDING).count() if user_can_manage(request.user, "procurement") else 0,
                     "expiring_contracts": expiring_contracts.count(),

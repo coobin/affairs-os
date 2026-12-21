@@ -277,6 +277,7 @@ export type Dashboard = {
     overdue_loans: number;
   };
   admin_tasks: {
+    pending_loan_extensions: number;
     pending_vehicle_dispatches: number;
     vehicle_insurance_due: number;
     pending_purchase_requests: number;
