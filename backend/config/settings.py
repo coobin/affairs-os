@@ -113,6 +113,7 @@ CACHES = {
     "default": {
         "BACKEND": "django.core.cache.backends.redis.RedisCache",
         "LOCATION": os.getenv("CACHE_URL", "redis://localhost:6379/1"),
+        "OPTIONS": {"socket_connect_timeout": 2, "socket_timeout": 2},
     }
 }
 
@@ -177,6 +178,15 @@ CELERY_TASK_TRACK_STARTED = True
 CELERY_TASK_TIME_LIMIT = 30 * 60
 CELERY_TIMEZONE = TIME_ZONE
 CELERY_BEAT_SCHEDULE = {
+    "mark-background-activity": {
+        "task": "assets.tasks.mark_background_activity",
+        "schedule": timedelta(minutes=1),
+        "options": {"expires": 60},
+    },
+    "cleanup-asset-images": {
+        "task": "assets.tasks.cleanup_asset_images",
+        "schedule": timedelta(minutes=5),
+    },
     "daily-operational-email-reminders": {
         "task": "assets.tasks.send_daily_operational_notifications",
         "schedule": crontab(hour=9, minute=0),

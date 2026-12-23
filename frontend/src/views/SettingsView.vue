@@ -144,24 +144,29 @@ function resetEmailFilters() {
 function formatLogTime(value: string) {
   return new Date(value).toLocaleString("zh-CN", { hour12: false });
 }
+function isBaseKind(kind: Kind): kind is BaseKind {
+  return Object.prototype.hasOwnProperty.call(rows, kind);
+}
 async function create() {
-  if (tab.value === "managers" || tab.value === "modules") return;
+  const kind = tab.value;
+  if (!isBaseKind(kind)) return;
   const payload: Record<string, unknown> = { name: form.name, is_active: true };
-  if (tab.value !== "departments") payload.code = form.code;
-  if (tab.value === "locations") Object.assign(payload, { kind: form.kind, address: form.address });
-  if (tab.value === "categories") Object.assign(payload, { class_type: form.class_type, description: form.description, icon: "box", custom_fields: [] });
+  if (kind !== "departments") payload.code = form.code;
+  if (kind === "locations") Object.assign(payload, { kind: form.kind, address: form.address });
+  if (kind === "categories") Object.assign(payload, { class_type: form.class_type, description: form.description, icon: "box", custom_fields: [] });
   try {
-    await api(`/${tab.value}/`, { method: "POST", body: JSON.stringify(payload) });
+    await api(`/${kind}/`, { method: "POST", body: JSON.stringify(payload) });
     Object.assign(form, { name: "", code: "", kind: "office", address: "", description: "", class_type: "IT" });
-    await load(tab.value);
+    await load(kind);
   } catch (err) {
     error.value = err instanceof ApiError ? Object.values(err.errors).flat().join(" ") || err.message : "基础资料未保存。";
   }
 }
 async function toggle(row: Row) {
-  if (tab.value === "managers" || row.is_system) return;
-  await api(`/${tab.value}/${row.id}/`, { method: "PATCH", body: JSON.stringify({ is_active: !row.is_active }) });
-  await load(tab.value);
+  const kind = tab.value;
+  if (!isBaseKind(kind) || row.is_system) return;
+  await api(`/${kind}/${row.id}/`, { method: "PATCH", body: JSON.stringify({ is_active: !row.is_active }) });
+  await load(kind);
 }
 async function toggleModule(row: Row) {
   if (tab.value !== "modules") return;
@@ -176,11 +181,12 @@ async function toggleModule(row: Row) {
   }
 }
 async function remove(row: Row) {
-  if (tab.value === "managers" || row.is_system) return;
+  const kind = tab.value;
+  if (!isBaseKind(kind) || row.is_system) return;
   if (!window.confirm(`确认删除“${row.name}（${row.code}）”？删除后无法恢复。`)) return;
   try {
-    await api(`/${tab.value}/${row.id}/`, { method: "DELETE" });
-    await load(tab.value);
+    await api(`/${kind}/${row.id}/`, { method: "DELETE" });
+    await load(kind);
   } catch (err) {
     error.value = err instanceof ApiError ? err.message : "删除失败。";
   }

@@ -345,6 +345,12 @@ class AssetImage(RemoteFileBase):
         verbose_name_plural = "资产图片"
 
 
+class PendingAssetImageDelete(models.Model):
+    """与资产一起提交，后台任务只清理已提交的远端文件。"""
+    remote_path = models.CharField("待清理的图片路径", max_length=512, unique=True)
+    retry_at = models.DateTimeField("下次尝试时间", db_index=True)
+
+
 class AssetRequest(TimeStampedModel):
     class ItemType(models.TextChoices):
         ASSET = "asset", "资产"
@@ -1270,6 +1276,13 @@ class AdministrativeExpense(TimeStampedModel):
     class Meta:
         ordering = ["-occurred_on", "-id"]
         indexes = [models.Index(fields=["fiscal_year", "category", "amount_type"], name="admin_exp_year_cat_idx")]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["source_id"],
+                condition=models.Q(source_type="purchase_request", source_id__isnull=False),
+                name="one_expense_per_purchase_request",
+            ),
+        ]
         verbose_name = "行政费用"
         verbose_name_plural = "行政费用"
 

@@ -915,7 +915,25 @@ class AssetExcelImportTests(TestCase):
         self.assertNotIn("部门", headers)
         self.assertNotIn("使用人", headers)
         self.assertNotIn("系统编码", headers)
-        self.assertEqual(len(headers), 18)
+        self.assertIn("预计归还日期", headers)
+        self.assertEqual(len(headers), 19)
+
+    def test_import_needs_return_date_for_new_loans_and_cannot_extend_existing(self):
+        def upload(due):
+            headers = ["资产类型", "责任人", "状态", "设备序列号", "预计归还日期"]
+            row = ["笔记本电脑", "张三", "借用中", "LOAN-SN", due]
+            return self.client.post(
+                "/api/v1/assets/import/",
+                {"file": self.workbook_upload([row], headers=headers), "commit": "true"},
+                format="multipart",
+            )
+        self.assertEqual(upload(None).status_code, 400)
+        today = timezone.localdate()
+        self.assertEqual(upload(today + timedelta(days=40)).status_code, 400)
+        self.assertEqual(upload(today).status_code, 200)
+        self.assertEqual(upload(today + timedelta(days=1)).status_code, 400)
+        self.assertEqual(upload(None).status_code, 200)
+        self.assertEqual(Asset.objects.get(serial_number="LOAN-SN").expected_return_at, today)
 
     def test_import_separates_asset_classification_and_type(self):
         headers = ["资产分类", "资产类型", "品牌", "型号", "设备序列号", "数量"]

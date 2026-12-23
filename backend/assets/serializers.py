@@ -49,7 +49,7 @@ from .department_directory import (
 )
 from .permissions import HIDDEN_SYSTEM_USERNAME, is_hidden_superuser, management_scopes
 from .loan_policy import current_loan_extension_count, validate_loan_extension, validate_loan_period
-from .services import align_asset_tag, generate_asset_tag, perform_asset_action
+from .services import align_asset_tag, cancel_pending_extensions, generate_asset_tag, perform_asset_action
 
 User = get_user_model()
 
@@ -101,7 +101,7 @@ class UserOptionSerializer(serializers.ModelSerializer):
         return profile.department_id if profile else None
 
     def get_management_scopes(self, obj):
-        return management_scopes(obj)
+        return management_scopes(obj, disabled=self.context.get("disabled_modules"))
 
 
 class AssetManagerRoleSerializer(serializers.ModelSerializer):
@@ -482,6 +482,7 @@ class AssetSerializer(serializers.ModelSerializer):
     location_name = serializers.CharField(source="current_location.name", read_only=True, default="")
     assignee_name = serializers.SerializerMethodField()
     department_name = serializers.CharField(source="custodian_department.name", read_only=True, default="")
+    assignee_active = serializers.BooleanField(source="assigned_to.is_active", read_only=True, default=None)
     events = AssetEventSerializer(many=True, read_only=True)
     images = AssetImageSerializer(many=True, read_only=True)
     is_warranty_due = serializers.SerializerMethodField()
@@ -515,6 +516,7 @@ class AssetSerializer(serializers.ModelSerializer):
             "location_name",
             "assigned_to",
             "assignee_name",
+            "assignee_active",
             "custodian_department",
             "department_name",
             "purchase_date",
@@ -535,7 +537,6 @@ class AssetSerializer(serializers.ModelSerializer):
             "asset_tag",
             "name",
             "custodian_department",
-            "expected_return_at",
         )
 
     def get_status_label(self, obj):
@@ -589,7 +590,7 @@ class AssetSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError({"warranty_expires_at": "保修到期日不能早于采购日期。"})
         status = attrs.get("status", getattr(self.instance, "status", Asset.Status.AVAILABLE))
         assignee = attrs.get("assigned_to", getattr(self.instance, "assigned_to", None))
-        if "assigned_to" in attrs and not assignee and status in {
+        if "status" not in attrs and "assigned_to" in attrs and not assignee and status in {
             Asset.Status.ASSIGNED,
             Asset.Status.LOANED,
         }:
@@ -597,9 +598,23 @@ class AssetSerializer(serializers.ModelSerializer):
             attrs["status"] = status
         if status in {Asset.Status.ASSIGNED, Asset.Status.LOANED} and not assignee:
             raise serializers.ValidationError({"assigned_to": "使用中或借用中的资产必须选择责任人。"})
+        if assignee and not assignee.is_active and assignee != getattr(self.instance, "assigned_to", None):
+            raise serializers.ValidationError({"assigned_to": "请选择启用中的责任人。"})
+        if status == Asset.Status.LOANED:
+            if self.instance and self.instance.status == Asset.Status.LOANED:
+                if assignee != self.instance.assigned_to:
+                    raise serializers.ValidationError({"assigned_to": "请先办理归还或交接，再变更借用人。"})
+                if "expected_return_at" in attrs and attrs["expected_return_at"] != self.instance.expected_return_at:
+                    raise serializers.ValidationError({"expected_return_at": "请到资产详情办理延期或补录归还日期。"})
+            else:
+                due = attrs.get("expected_return_at")
+                if not due or due < timezone.localdate():
+                    raise serializers.ValidationError({"expected_return_at": "新借用须填写不早于今天的预计归还日期。"})
+                validate_loan_period(timezone.localdate(), due)
+        else:
+            attrs["expected_return_at"] = None
         if status in {Asset.Status.AVAILABLE, Asset.Status.DISPOSED}:
             attrs["assigned_to"] = None
-            attrs["expected_return_at"] = None
             assignee = None
         profile = getattr(assignee, "employee_profile", None) if assignee else None
         attrs["custodian_department"] = profile.department if profile else None
@@ -638,6 +653,8 @@ class AssetSerializer(serializers.ModelSerializer):
             if getattr(instance, field) != value
         }
         asset = super().update(instance, validated_data)
+        if before_status == Asset.Status.LOANED and asset.status != Asset.Status.LOANED:
+            cancel_pending_extensions(asset)
         if asset.category_id != before_category_id or asset.purchase_date != before_purchase_date:
             _, new_asset_tag = align_asset_tag(
                 asset,
@@ -840,6 +857,9 @@ class AssetActionSerializer(serializers.Serializer):
             "assign",
             "loan",
             "extend",
+            "record_due",
+            "handover",
+            "convert_to_assignment",
             "return",
             "transfer",
             "dispose",

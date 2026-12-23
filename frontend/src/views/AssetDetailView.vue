@@ -39,6 +39,9 @@ const actionForm = reactive({
 const actionDefinitions: Record<string, { label: string; description: string }> = {
   loan: { label: "临时借用", description: "借出资产并设置预计归还日期。" },
   extend: { label: "办理延期", description: "延长借用资产的预计归还日期。" },
+  record_due: { label: "补录归还日期", description: "按原约定填写，可补录已过期日期。补录不计入延期次数。" },
+  convert_to_assignment: { label: "转长期领用", description: "确认由当前责任人长期领用，资产将改为使用中，结束本次借用。" },
+  handover: { label: "办理交接", description: "请确认实物已移交。新责任人将长期领用这件资产，原借用和待审延期同时结束。" },
   return: { label: "办理归还", description: "收回资产并恢复为在库状态。" },
   transfer: { label: "调拨地点", description: "改变资产当前存放地点并留下记录。" },
   dispose: { label: "标记报废", description: "将资产设为报废并保留历史记录。" },
@@ -53,8 +56,14 @@ const availableActions = computed(() => {
     disposed: [],
   };
   const actions = rules[asset.value.status] || ["transfer", "dispose"];
+  if (["assigned", "loaned"].includes(asset.value.status) && asset.value.assignee_active === false) {
+    actions.unshift("handover");
+  } else if (asset.value.status === "loaned" && !asset.value.expected_return_at && asset.value.assigned_to) {
+    actions.unshift("record_due", "convert_to_assignment");
+  }
   return actions.filter((action) => action !== "extend" || (
     asset.value!.loan_extension_count < MAX_LOAN_EXTENSIONS
+    && asset.value!.assignee_active !== false
     && !!asset.value!.expected_return_at
     && oneMonthAfter(asset.value!.expected_return_at) >= localDate()
   ));
@@ -316,7 +325,7 @@ onBeforeUnmount(clearImagePreviews);
           <section class="detail-card">
             <div class="section-title"><div><h2>当前信息</h2></div></div>
             <div class="fact-grid">
-              <div><AppIcon name="user" /><span>责任人<small>{{ asset.assignee_name || "暂无责任人" }}</small></span></div>
+              <div><AppIcon name="user" /><span>责任人<small>{{ asset.assignee_name || "暂无责任人" }}{{ asset.assignee_active === false ? "（已停用）" : "" }}</small></span></div>
               <div><AppIcon name="asset" /><span>归属部门<small>{{ asset.department_name || "未设置" }}</small></span></div>
               <div><AppIcon name="map" /><span>当前地点<small>{{ asset.location_name || "未设置" }}</small></span></div>
               <div><AppIcon name="calendar" /><span>预计归还<small>{{ formatDate(asset.expected_return_at) }}</small></span></div>
@@ -333,6 +342,7 @@ onBeforeUnmount(clearImagePreviews);
                   <p>{{ event.notes || "未填写说明" }}</p>
                   <small>
                     {{ event.actor_name || "系统" }}
+                    <template v-if="event.from_user_name && event.from_user_name !== event.to_user_name"> · 原责任人 {{ event.from_user_name }}</template>
                     <template v-if="event.to_user_name"> · 交给 {{ event.to_user_name }}</template>
                     <template v-if="event.to_location_name"> · {{ event.to_location_name }}</template>
                   </small>
@@ -379,8 +389,8 @@ onBeforeUnmount(clearImagePreviews);
         @close="modalOpen = false"
       >
         <form class="action-form" @submit.prevent="submitAction">
-          <label v-if="actionType === 'loan'">
-            <span>责任人 <b>*</b></span>
+          <label v-if="actionType === 'loan' || actionType === 'handover'">
+            <span>{{ actionType === 'handover' ? '接收人' : '责任人' }} <b>*</b></span>
             <PersonSearchSelect v-model="actionForm.target_user_id" :users="lookups?.users || []" required />
           </label>
           <label v-if="['accept', 'return', 'transfer', 'repair_complete'].includes(actionType)">
@@ -392,9 +402,9 @@ onBeforeUnmount(clearImagePreviews);
               </option>
             </select>
           </label>
-          <label v-if="['loan', 'extend'].includes(actionType)">
+          <label v-if="['loan', 'extend', 'record_due'].includes(actionType)">
             <span>{{ actionType === 'extend' ? '新的预计归还日期' : '预计归还日期' }} <b>*</b></span>
-            <input v-model="actionForm.expected_return_at" type="date" :min="returnDateMin" :max="actionType === 'extend' ? returnDateMax : undefined" required />
+            <input v-model="actionForm.expected_return_at" type="date" :min="actionType === 'record_due' ? undefined : returnDateMin" :max="actionType === 'loan' ? undefined : returnDateMax" required />
             <small v-if="actionType === 'extend'">每次延期最多一个月，本次已延期 {{ asset.loan_extension_count }} / {{ MAX_LOAN_EXTENSIONS }} 次。</small>
             <small v-else-if="actionForm.expected_return_at && actionForm.expected_return_at > returnDateMax" class="form-error">单次借用时间不允许超过一个月</small>
           </label>

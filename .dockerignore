@@ -1,0 +1,8 @@
+*
+!docker/
+!frontend/
+frontend/node_modules/
+frontend/dist/
+frontend/.vite/
+**/.env*
+**/.DS_Store

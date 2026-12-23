@@ -12,7 +12,8 @@ from django.contrib.auth import get_user_model
 from django.core.cache import cache
 from django.http import FileResponse, HttpResponse, HttpResponseRedirect, StreamingHttpResponse
 import openpyxl
-from django.db import DatabaseError, transaction
+from django.db import DatabaseError, connection, transaction
+from redis.exceptions import RedisError
 from django.db.models.deletion import ProtectedError
 from django.db.models import Count, F, Max, Q, Sum
 from django.db.models.functions import ExtractMonth
@@ -62,6 +63,7 @@ from .models import (
     ModuleToggle,
     Office,
     OperationLog,
+    PendingAssetImageDelete,
     PurchaseOrder,
     PurchaseRequest,
     Supplier,
@@ -92,6 +94,7 @@ from .permissions import (
     IsModuleManager,
     IsSuperAdministrator,
     is_hidden_superuser,
+    management_scopes,
     user_can_manage,
     user_can_manage_requests,
 )
@@ -223,6 +226,21 @@ def health(request):
     return Response({"status": "ok", "service": "affairs-os"})
 
 
+@api_view(["GET"])
+@permission_classes([AllowAny])
+def ready(request):
+    try:
+        with connection.cursor() as cursor:
+            cursor.execute("SELECT 1")
+            cursor.fetchone()
+        active = cache.get("affairs-os:worker-active")
+    except (DatabaseError, RedisError, OSError):
+        active = False
+    if not active:
+        return Response({"status": "unavailable"}, status=503)
+    return Response({"status": "ok"})
+
+
 class OIDCLoginView(APIView):
     permission_classes = [AllowAny]
 
@@ -312,6 +330,16 @@ class MeView(APIView):
         return Response(UserOptionSerializer(request.user).data)
 
 
+# 首页计数、台账和导出共用相同的分组条件。
+RESPONSIBLE_ASSETS = Q(status__in=[Asset.Status.ASSIGNED, Asset.Status.LOANED], assigned_to__isnull=False)
+ASSET_GROUPS = {
+    "responsible": RESPONSIBLE_ASSETS,
+    "handover": RESPONSIBLE_ASSETS & Q(assigned_to__is_active=False),
+    "missing_return": Q(status=Asset.Status.LOANED, expected_return_at__isnull=True),
+    "missing_specification": Q(specification__regex=r"^\s*$"),
+}
+
+
 class AssetViewSet(viewsets.ModelViewSet):
     serializer_class = AssetSerializer
     permission_classes = [IsModuleManager]
@@ -342,6 +370,9 @@ class AssetViewSet(viewsets.ModelViewSet):
             "assigned_to",
             "custodian_department",
         )
+        if self.action in {"destroy", "update", "partial_update"}:
+            # 只锁资产主表，避免锁定可空的外连接。
+            queryset = queryset.select_for_update(of=("self",))
         if self.action in {"retrieve", "perform_action"}:
             queryset = queryset.prefetch_related(
                 "events__actor",
@@ -353,6 +384,9 @@ class AssetViewSet(viewsets.ModelViewSet):
             )
         elif self.action == "list":
             queryset = queryset.prefetch_related("events")
+        group = self.request.query_params.get("group")
+        if group:
+            queryset = queryset.filter(ASSET_GROUPS[group]) if group in ASSET_GROUPS else queryset.none()
         query = self.request.query_params.get("q", "").strip()
         if query:
             queryset = queryset.filter(
@@ -363,6 +397,7 @@ class AssetViewSet(viewsets.ModelViewSet):
                 | Q(serial_number__icontains=query)
                 | Q(brand__icontains=query)
                 | Q(model_name__icontains=query)
+                | Q(specification__icontains=query)
                 | Q(assigned_to__first_name__icontains=query)
                 | Q(assigned_to__last_name__icontains=query)
                 | Q(assigned_to__username__icontains=query)
@@ -388,21 +423,28 @@ class AssetViewSet(viewsets.ModelViewSet):
             )
         return queryset
 
+    @transaction.atomic
+    def update(self, request, *args, **kwargs):
+        return super().update(request, *args, **kwargs)
+
     def destroy(self, request, *args, **kwargs):
         if not is_hidden_superuser(request.user):
             raise MethodNotAllowed(
                 "DELETE",
                 detail="资产不能直接删除，请通过退役或处置保留完整历史。",
             )
-        asset = self.get_object()
         try:
-            for image in asset.images.all():
-                try:
-                    nextcloud_storage.delete(image.remote_path)
-                except NextcloudStorageError as exc:
-                    return Response({"message": str(exc)}, status=503)
-            asset.events.all().delete()
-            asset.delete()
+            with transaction.atomic():
+                asset = self.get_object()
+                if (asset.fulfilled_requests.exists() or asset.extension_requests.exists()
+                        or asset.stocktake_records.exists()):
+                    return Response({"message": "该资产已被领用、延期或盘点记录引用，无法删除。"}, status=400)
+                paths = list(asset.images.values_list("remote_path", flat=True))
+                asset.events.all().delete()
+                asset.delete()
+                PendingAssetImageDelete.objects.bulk_create([
+                    PendingAssetImageDelete(remote_path=path, retry_at=timezone.now()) for path in paths
+                ])
         except ProtectedError:
             return Response(
                 {"message": "该资产已被领用申请等业务记录引用，无法删除。"},
@@ -414,22 +456,31 @@ class AssetViewSet(viewsets.ModelViewSet):
     def export(self, request):
         queryset = self.get_queryset().order_by(*self.ordering)
 
-        wb = openpyxl.Workbook()
-        ws = wb.active
-        ws.title = "资产列表"
+        wb = openpyxl.Workbook(write_only=True)
+        ws = wb.create_sheet("资产列表")
+        ws.append([
+            "资产编号", "金蝶编码", "显示名称", "资产分类", "资产类型", "品牌", "型号", "序列号",
+            "状态", "责任人", "部门", "所在地点", "入账时间", "保修到期", "主要配置", "预计归还日期",
+        ])
 
-        headers = ["资产编号", "金蝶编码", "显示名称", "资产分类", "资产类型", "品牌", "型号", "序列号", "状态", "责任人", "部门", "所在地点", "入账时间", "保修到期"]
-        ws.append(headers)
+        def text_cell(value):
+            # 资产标识和配置都按原文导出，即使以等号开头也不执行公式。
+            cell = openpyxl.cell.WriteOnlyCell(ws, value=value)
+            cell.data_type = "s"
+            return cell
 
-        for asset in queryset:
+        status_names = dict(Asset.Status.choices)
+        status_names.update(AssetStatus.objects.values_list("code", "name"))
+
+        for asset in queryset.iterator(chunk_size=500):
             class_type_label = asset.category.get_class_type_display() if asset.category else ""
-            status_label = asset.get_status_display()
+            status_label = status_names.get(asset.status, asset.status)
             assigned = f"{asset.assigned_to.first_name}{asset.assigned_to.last_name}" or asset.assigned_to.username if asset.assigned_to else ""
             department = asset.custodian_department.name if asset.custodian_department else ""
             location = asset.current_location.name if asset.current_location else ""
             category_name = asset.category.name if asset.category else ""
 
-            ws.append([
+            ws.append([text_cell(value) for value in (
                 asset.asset_tag,
                 asset.kingdee_code or "",
                 asset.name,
@@ -444,7 +495,9 @@ class AssetViewSet(viewsets.ModelViewSet):
                 location,
                 asset.purchase_date.strftime("%Y-%m-%d") if asset.purchase_date else "",
                 asset.warranty_expires_at.strftime("%Y-%m-%d") if asset.warranty_expires_at else "",
-            ])
+                asset.specification,
+                asset.expected_return_at.isoformat() if asset.expected_return_at else "",
+            )])
 
         response = HttpResponse(content_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
         response["Content-Disposition"] = f'attachment; filename="assets_export_{timezone.now().strftime("%Y%m%d%H%M%S")}.xlsx"'
@@ -629,22 +682,27 @@ class DashboardView(APIView):
     permission_classes = [IsAuthenticated]
 
     def get(self, request):
-        queryset = Asset.objects.all() if user_can_manage(request.user, "assets") else Asset.objects.none()
+        scopes = set(management_scopes(request.user))
+        queryset = Asset.objects.all() if "assets" in scopes else Asset.objects.none()
         status_counts = {
             row["status"]: row["total"]
             for row in queryset.values("status").annotate(total=Count("id"))
         }
         today = timezone.localdate()
-        overdue = queryset.filter(
-            status=Asset.Status.LOANED,
-            expected_return_at__lt=today,
-        ).count()
-        recent_events = AssetEvent.objects.select_related("asset", "actor") if user_can_manage(request.user, "assets") else AssetEvent.objects.none()
+        counts = queryset.aggregate(
+            overdue_loans=Count("pk", filter=Q(status=Asset.Status.LOANED, expected_return_at__lt=today)),
+            **{name: Count("pk", filter=condition) for name, condition in ASSET_GROUPS.items()},
+        )
+        recent_events = AssetEvent.objects.none()
+        if "assets" in scopes:
+            recent_events = AssetEvent.objects.select_related(
+                "actor", "from_user", "to_user", "from_location", "to_location",
+            )
         status_options = AssetStatus.objects.filter(
             Q(is_active=True) | Q(code__in=status_counts.keys())
         ).distinct()
         expiring_contracts = Contract.objects.none()
-        if user_can_manage(request.user, "contracts"):
+        if "contracts" in scopes:
             expiring_contracts = contracts_visible_to(
                 request.user,
                 Contract.objects.filter(
@@ -657,7 +715,7 @@ class DashboardView(APIView):
                 ),
             ).distinct()
         vehicle_insurance_due = Vehicle.objects.none()
-        if user_can_manage(request.user, "vehicles"):
+        if "vehicles" in scopes:
             reminder_dates = expiry_reminder_dates(today)
             vehicle_insurance_due = Vehicle.objects.filter(
                 Q(insurance_expires_at__lte=today)
@@ -667,25 +725,22 @@ class DashboardView(APIView):
             ).exclude(status=Vehicle.Status.RETIRED)
         pending_loan_extensions = (
             LoanExtensionRequest.objects.filter(status=LoanExtensionRequest.Status.PENDING).count()
-            if user_can_manage(request.user, "assets")
+            if "assets" in scopes
             else 0
         )
         return Response(
             {
                 "summary": {
-                    "total": queryset.count(),
+                    "total": sum(status_counts.values()),
                     "available": status_counts.get(Asset.Status.AVAILABLE, 0),
-                    "assigned": status_counts.get(Asset.Status.ASSIGNED, 0)
-                    + status_counts.get(Asset.Status.LOANED, 0),
+                    "assigned": counts["responsible"],
                 },
-                "tasks": {
-                    "overdue_loans": overdue,
-                },
+                "tasks": {name: count for name, count in counts.items() if name != "responsible"},
                 "admin_tasks": {
-                    "pending_vehicle_dispatches": VehicleDispatch.objects.filter(status=VehicleDispatch.Status.PENDING).count() if user_can_manage(request.user, "vehicles") else 0,
+                    "pending_vehicle_dispatches": VehicleDispatch.objects.filter(status=VehicleDispatch.Status.PENDING).count() if "vehicles" in scopes else 0,
                     "pending_loan_extensions": pending_loan_extensions,
                     "vehicle_insurance_due": vehicle_insurance_due.count(),
-                    "pending_purchase_requests": PurchaseRequest.objects.filter(status=PurchaseRequest.Status.PENDING).count() if user_can_manage(request.user, "procurement") else 0,
+                    "pending_purchase_requests": PurchaseRequest.objects.filter(status=PurchaseRequest.Status.PENDING).count() if "procurement" in scopes else 0,
                     "expiring_contracts": expiring_contracts.count(),
                 },
                 "status_distribution": [
@@ -707,21 +762,21 @@ class LookupView(APIView):
     permission_classes = [IsAuthenticated]
 
     def get(self, request):
-        enabled_modules = list(
-            ModuleToggle.objects.filter(is_enabled=True)
-            .values_list("code", flat=True)
-        )
+        toggles = dict(ModuleToggle.objects.values_list("code", "is_enabled"))
+        enabled_modules = [code for code, enabled in toggles.items() if enabled]
+        disabled = {code for code, enabled in toggles.items() if not enabled}
         users = User.objects.filter(is_active=True).exclude(
             username__iexact=HIDDEN_SYSTEM_USERNAME
         ).select_related(
-            "employee_profile__department"
+            "employee_profile__department", "asset_manager_role",
         )
-        if not any(user_can_manage(request.user, scope) for scope in ("assets", "inventory", "vehicles", "procurement", "contracts", "offices", "expenses", "settings")):
+        scopes = set(management_scopes(request.user, disabled=disabled))
+        if scopes.isdisjoint({"assets", "inventory", "vehicles", "procurement", "contracts", "offices", "expenses", "settings"}):
             users = users.filter(pk=request.user.pk)
         return Response(
             {
                 "enabled_modules": enabled_modules,
-                "users": UserOptionSerializer(users, many=True).data,
+                "users": UserOptionSerializer(users, many=True, context={"disabled_modules": disabled}).data,
                 "departments": DepartmentSerializer(
                     Department.objects.filter(is_active=True), many=True
                 ).data,
@@ -748,10 +803,9 @@ class ManagerSettingsView(APIView):
         users = User.objects.filter(is_active=True).exclude(
             username__iexact=HIDDEN_SYSTEM_USERNAME
         ).select_related("employee_profile__department", "asset_manager_role")
-        enabled = set(
-            ModuleToggle.objects.filter(is_enabled=True)
-            .values_list("code", flat=True)
-        )
+        toggles = dict(ModuleToggle.objects.values_list("code", "is_enabled"))
+        enabled = {code for code, active in toggles.items() if active}
+        disabled = {code for code, active in toggles.items() if not active}
         return Response(
             {
                 "modules": [
@@ -759,7 +813,7 @@ class ManagerSettingsView(APIView):
                     for value, label in MANAGEMENT_MODULES
                     if value in enabled
                 ],
-                "users": UserOptionSerializer(users, many=True).data,
+                "users": UserOptionSerializer(users, many=True, context={"disabled_modules": disabled}).data,
             }
         )
 
@@ -2592,10 +2646,13 @@ class PurchaseRequestViewSet(viewsets.ModelViewSet):
 
     def get_queryset(self):
         queryset = PurchaseRequest.objects.select_related("requester", "department", "category", "handled_by").prefetch_related("items")
+        if self.action in {"update", "partial_update", "approve", "reject", "cancel"}:
+            queryset = queryset.select_for_update(of=("self",))
         if not user_can_manage(self.request.user, "procurement"):
             queryset = queryset.filter(requester=self.request.user)
         return queryset
 
+    @transaction.atomic
     def update(self, request, *args, **kwargs):
         instance = self.get_object()
         if instance.requester_id != request.user.id or instance.status not in {PurchaseRequest.Status.DRAFT, PurchaseRequest.Status.PENDING}:
@@ -2609,6 +2666,14 @@ class PurchaseRequestViewSet(viewsets.ModelViewSet):
     def approve(self, request, pk=None):
         if not user_can_manage(request.user, "procurement"):
             return Response({"message": "只有采购管理员可以审批。"}, status=403)
+        try:
+            return self._approve_and_post_expense(request)
+        except DatabaseError:
+            logger.exception("采购审批写入失败，已回滚，申请 %s", pk)
+            return Response({"message": "审批与费用记录未保存，请重试。"}, status=503)
+
+    @transaction.atomic
+    def _approve_and_post_expense(self, request):
         instance = self.get_object()
         if instance.status != PurchaseRequest.Status.PENDING:
             return Response({"message": "这条申请已经处理。"}, status=400)
@@ -2632,6 +2697,7 @@ class PurchaseRequestViewSet(viewsets.ModelViewSet):
         return Response(self.get_serializer(instance).data)
 
     @action(detail=True, methods=["post"])
+    @transaction.atomic
     def reject(self, request, pk=None):
         if not user_can_manage(request.user, "procurement"):
             return Response({"message": "只有采购管理员可以审批。"}, status=403)
@@ -2646,6 +2712,7 @@ class PurchaseRequestViewSet(viewsets.ModelViewSet):
         return Response(self.get_serializer(instance).data)
 
     @action(detail=True, methods=["post"])
+    @transaction.atomic
     def cancel(self, request, pk=None):
         instance = self.get_object()
         if instance.requester_id != request.user.id or instance.status not in {PurchaseRequest.Status.DRAFT, PurchaseRequest.Status.PENDING}:

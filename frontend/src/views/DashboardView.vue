@@ -36,6 +36,14 @@ const taskItems = computed(() => {
       count: data.value.admin_tasks.pending_loan_extensions,
       path: "/requests",
     });
+    for (const [group, label, hint] of [
+      ["handover", "停用账号待交接", "核对实物后办理归还或移交新责任人"],
+      ["missing_return", "借用缺少归还日期", "补录约定日期或转长期领用"],
+      ["missing_specification", "主要配置待补充", "核对设备资料并填写主要配置"],
+    ] as const) {
+      const count = data.value.tasks[group];
+      if (count) items.push({ label, hint, count, path: '/assets?group=' + group, hot: group === "handover" });
+    }
   }
   if (props.scopes.includes("contracts")) {
     items.push({
@@ -86,7 +94,7 @@ onMounted(async () => {
         <h1>今天的行政处理台</h1>
       </div>
       <div v-if="scopes.includes('assets')" class="intro-actions">
-        <button class="secondary-button" @click="emit('navigate', '/assets')">
+        <button class="secondary-button" @click="emit('navigate', '/assets?all=1')">
           <AppIcon name="search" :size="18" />查找资产
         </button>
         <button class="primary-button" @click="emit('navigate', '/assets/new')">
@@ -111,7 +119,7 @@ onMounted(async () => {
             <span>件资产在册</span>
           </div>
           <div class="summary-rows">
-            <button @click="emit('navigate', '/assets?status=assigned')">
+            <button @click="emit('navigate', '/assets?group=responsible')">
               <span><i class="signal assigned"></i>已分配责任人</span>
               <strong>{{ data.summary.assigned }}</strong>
             </button>
@@ -152,7 +160,7 @@ onMounted(async () => {
               <p class="eyebrow">最近流转</p>
               <h2>流转记录</h2>
             </div>
-            <button class="text-button" @click="emit('navigate', '/assets')">查看全部</button>
+            <button class="text-button" @click="emit('navigate', '/assets?all=1')">查看全部</button>
           </div>
 
           <div v-if="data.recent_events.length" class="activity-list">
@@ -171,7 +179,7 @@ onMounted(async () => {
         <aside class="quick-panel">
           <p class="eyebrow">快速办理</p>
           <h2>从一个动作开始</h2>
-          <button @click="emit('navigate', '/assets')"><AppIcon name="asset" />借用或归还</button>
+          <button @click="emit('navigate', '/assets?all=1')"><AppIcon name="asset" />借用或归还</button>
           <button @click="emit('navigate', '/assets/new')"><AppIcon name="plus" />登记新到资产</button>
         </aside>
       </section>

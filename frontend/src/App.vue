@@ -228,6 +228,7 @@ onUnmounted(() => {
       <OfficesView v-else-if="route.name === 'offices'" :lookups="lookups" :is-superuser="user.is_superuser" />
       <AssetsView
         v-else-if="route.name === 'assets'"
+        :user-id="user.id"
         :key="path"
         :lookups="lookups"
         :can-manage="hasScope('assets')"

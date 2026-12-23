@@ -105,6 +105,17 @@ def align_asset_tag(asset, *, category_changed=False):
     return old_tag, new_tag
 
 
+def cancel_pending_extensions(asset):
+    LoanExtensionRequest.objects.filter(
+        asset=asset, status=LoanExtensionRequest.Status.PENDING,
+    ).update(
+        status=LoanExtensionRequest.Status.CANCELLED,
+        handled_at=timezone.now(),
+        updated_at=timezone.now(),
+        manager_notes="本次借用已结束，延期申请自动取消。",
+    )
+
+
 @transaction.atomic
 def perform_asset_action(
     *,
@@ -120,7 +131,29 @@ def perform_asset_action(
 ) -> AssetActionResult:
     locked = Asset.objects.select_for_update().get(pk=asset.pk)
 
-    if action == "transfer":
+    if action == "handover":
+        if (locked.status not in {Asset.Status.LOANED, Asset.Status.ASSIGNED}
+                or not locked.assigned_to or locked.assigned_to.is_active):
+            raise ValidationError({"action": "仅可交接责任人已停用的在用或借用资产。"})
+        if not target_user or not target_user.is_active:
+            raise ValidationError({"target_user_id": "请选择在职接收人。"})
+        event_action = AssetEvent.Action.ASSIGNED
+        next_status = Asset.Status.ASSIGNED
+    elif action in {"record_due", "convert_to_assignment"}:
+        if locked.status != Asset.Status.LOANED or locked.expected_return_at or not locked.assigned_to:
+            raise ValidationError({"action": "仅可处理缺少预计归还日期的历史借用。"})
+        if action == "record_due":
+            if not expected_return_at:
+                raise ValidationError({"expected_return_at": "请填写原约定的预计归还日期。"})
+            validate_loan_period(timezone.localdate(), expected_return_at)
+            event_action = AssetEvent.Action.UPDATED
+            next_status = locked.status
+        else:
+            if not locked.assigned_to.is_active:
+                raise ValidationError({"action": "原责任人已停用，请办理归还或交接。"})
+            event_action = AssetEvent.Action.ASSIGNED
+            next_status = Asset.Status.ASSIGNED
+    elif action == "transfer":
         if locked.status in {Asset.Status.DISPOSED, Asset.Status.RETIRED}:
             raise ValidationError({"action": "报废资产不能调拨。"})
         if target_location is None:
@@ -157,7 +190,7 @@ def perform_asset_action(
         raise ValidationError({"expected_return_at": "借用时必须填写预计归还日期。"})
     if action == "loan" and not str(notes or "").strip():
         raise ValidationError({"notes": "借用时必须填写用途说明。"})
-    if expected_return_at and expected_return_at < timezone.localdate():
+    if action != "record_due" and expected_return_at and expected_return_at < timezone.localdate():
         raise ValidationError({"expected_return_at": "预计归还日期不能早于今天。"})
     if action == "loan":
         validate_loan_period(timezone.localdate(), expected_return_at)
@@ -167,26 +200,24 @@ def perform_asset_action(
     before_location = locked.current_location
     before_expected_return = locked.expected_return_at
 
-    if action in {"assign", "loan"}:
+    if action in {"handover", "convert_to_assignment"}:
+        if action == "handover":
+            locked.assigned_to = target_user
+        locked.expected_return_at = None
+        cancel_pending_extensions(locked)
+    elif action in {"assign", "loan"}:
         locked.assigned_to = target_user
         locked.expected_return_at = expected_return_at if action == "loan" else None
-    elif action == "extend":
+    elif action in {"extend", "record_due"}:
         locked.expected_return_at = expected_return_at
     elif action in {"return", "dispose"}:
         locked.assigned_to = None
         locked.expected_return_at = None
-        LoanExtensionRequest.objects.filter(
-            asset=locked, status=LoanExtensionRequest.Status.PENDING,
-        ).update(
-            status=LoanExtensionRequest.Status.CANCELLED,
-            handled_at=timezone.now(),
-            updated_at=timezone.now(),
-            manager_notes="本次借用已结束，延期申请自动取消。",
-        )
+        cancel_pending_extensions(locked)
 
     if action == "return" and requires_inspection:
         next_status = Asset.Status.INSPECTION
-    if target_location is not None:
+    if target_location is not None and action not in {"record_due", "convert_to_assignment", "handover"}:
         locked.current_location = target_location
 
     locked.status = next_status
@@ -195,11 +226,19 @@ def perform_asset_action(
     event_metadata = {}
     if action == "return":
         event_metadata = {"requires_inspection": requires_inspection}
-    elif action == "extend":
+    elif action in {"extend", "record_due"}:
         event_metadata = {
             "from_return_at": before_expected_return.isoformat() if before_expected_return else None,
             "to_return_at": expected_return_at.isoformat() if expected_return_at else None,
         }
+    if action in {"record_due", "convert_to_assignment", "handover"}:
+        event_metadata["operation"] = action
+        summary = {
+            "record_due": f"补录预计归还日期 {expected_return_at}",
+            "convert_to_assignment": "历史借用转长期领用",
+            "handover": "停用账号资产交接",
+        }[action]
+        notes = f"{summary}，{notes}" if notes else summary
     event = AssetEvent.objects.create(
         asset=locked,
         action=event_action,

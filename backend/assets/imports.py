@@ -5,6 +5,7 @@ from decimal import Decimal, InvalidOperation
 from django.contrib.auth import get_user_model
 from django.db import transaction
 from django.db.models import Q
+from django.utils import timezone
 from openpyxl import load_workbook
 import hashlib
 import string
@@ -18,7 +19,8 @@ from .models import (
     InventoryTransaction,
     Location,
 )
-from .services import align_asset_tag, generate_asset_tag
+from .loan_policy import one_month_after
+from .services import align_asset_tag, cancel_pending_extensions, generate_asset_tag
 
 User = get_user_model()
 
@@ -48,6 +50,7 @@ HEADER_ALIASES = {
     "purchase_date": {"购买日期", "采购日期"},
     "purchase_cost": {"采购金额", "购买金额", "金额"},
     "warranty_expires_at": {"保修到期", "保修截止日期"},
+    "expected_return_at": {"预计归还日期", "预计归还", "应还日期"},
     "notes": {"备注", "说明"},
 }
 
@@ -414,6 +417,24 @@ def parse_asset_workbook(file_obj):
         ):
             imported_status = Asset.Status.AVAILABLE
             warnings.append("责任人未匹配，状态暂按“在库”导入")
+        due = None
+        if imported_status == Asset.Status.LOANED:
+            try:
+                due = _parse_date(raw.get("expected_return_at"))
+            except ValueError:
+                errors.append("预计归还日期格式应为 yyyy-mm-dd")
+            if existing and existing.status == Asset.Status.LOANED:
+                if assignee and assignee.pk != existing.assigned_to_id:
+                    errors.append("请先办理归还或交接，再变更借用人")
+                if due and due != existing.expected_return_at:
+                    errors.append("请到资产详情办理延期或补录归还日期")
+                due = existing.expected_return_at
+            elif not assignee:
+                errors.append("借用中资产必须选择责任人")
+            elif not due:
+                errors.append("借用中资产须填写预计归还日期")
+            elif due > one_month_after(timezone.localdate()):
+                errors.append("预计归还日期不能超过一个月")
         status_label = (
             AssetStatus.objects.filter(code=status).values_list("name", flat=True).first()
             if status
@@ -444,6 +465,7 @@ def parse_asset_workbook(file_obj):
                     "wired_mac": _text(raw.get("wired_mac")),
                     "wireless_mac": _text(raw.get("wireless_mac")),
                     "status": imported_status,
+                    "expected_return_at": due,
                     "is_requestable": is_requestable,
                     "original_status": status,
                     "assignee": assignee,
@@ -557,7 +579,9 @@ def apply_asset_import(rows, actor):
             "current_location": location,
             "kingdee_code": kingdee_code,
         }
-        asset = Asset.objects.filter(pk=existing_id).first() if existing_id else None
+        asset = Asset.objects.select_for_update().filter(pk=existing_id).first() if existing_id else None
+        if existing_id and not asset:
+            raise AssetImportError("原资产已变更，请重新预检。")
         tag = asset.asset_tag if asset else generate_asset_tag(category, data.get("purchase_date"))
         before_status = asset.status if asset else ""
         before_category_id = asset.category_id if asset else None
@@ -567,6 +591,13 @@ def apply_asset_import(rows, actor):
         if asset and assignee_text and assignee is None:
             defaults["assigned_to"] = asset.assigned_to
             defaults["status"] = asset.status
+            defaults["expected_return_at"] = asset.expected_return_at
+        if asset and asset.status == Asset.Status.LOANED:
+            if defaults["status"] != Asset.Status.LOANED:
+                cancel_pending_extensions(asset)
+            elif (defaults["expected_return_at"] != asset.expected_return_at
+                  or defaults["assigned_to"] != asset.assigned_to):
+                raise AssetImportError("借用信息已变更，请重新预检或到详情办理。")
         import_metadata = {
             "system_code": system_code,
             "import_warnings": row["warnings"],

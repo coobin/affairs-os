@@ -219,6 +219,7 @@ export type Asset = {
   location_name: string;
   assigned_to: number | null;
   assignee_name: string;
+  assignee_active: boolean | null;
   custodian_department: number | null;
   department_name: string;
   purchase_date: string | null;
@@ -275,6 +276,9 @@ export type Dashboard = {
   };
   tasks: {
     overdue_loans: number;
+    handover: number;
+    missing_return: number;
+    missing_specification: number;
   };
   admin_tasks: {
     pending_loan_extensions: number;

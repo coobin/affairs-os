@@ -103,6 +103,7 @@ async function downloadTemplate() {
         <div class="import-step">01</div>
         <div class="import-upload-copy">
           <h2>选择资产表</h2>
+          <p>新增借用请填写责任人和预计归还日期。历史借用请在资产详情补录日期或办理延期。</p>
         </div>
         <label class="file-picker">
           <input type="file" accept=".xlsx" @change="selectFile" />

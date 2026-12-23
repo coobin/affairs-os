@@ -913,6 +913,37 @@ textarea {
   text-align: center;
 }
 
+.asset-register .page-actions,
+.asset-register .filter-bar {
+  flex-wrap: wrap;
+}
+
+.asset-register .page-actions {
+  justify-content: flex-end;
+}
+
+.asset-register .page-intro h1 {
+  white-space: nowrap;
+}
+
+.column-choices {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+  margin-bottom: 24px;
+}
+
+.column-choices label {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  cursor: pointer;
+}
+
+.column-choices input {
+  accent-color: var(--blue);
+}
+
 .asset-table-panel {
   overflow: hidden;
   border: 1px solid var(--line);
@@ -976,8 +1007,16 @@ textarea {
   font-size: 0.72rem;
 }
 
-.asset-table.compact {
-  min-width: 58rem;
+.asset-table.compact td:nth-child(2) {
+  min-width: 10rem;
+}
+
+.asset-table.compact .asset-code {
+  min-width: 8.5rem;
+}
+
+.asset-table.compact .loan-date {
+  white-space: nowrap;
 }
 
 .asset-table.compact th {
@@ -986,6 +1025,7 @@ textarea {
 }
 
 .asset-table.compact td {
+  overflow-wrap: anywhere;
   padding: 10px 14px;
 }
 
@@ -4053,6 +4093,20 @@ label b {
     position: static;
     grid-column: 2;
     justify-self: start;
+  }
+
+  .asset-register .page-actions {
+    display: grid;
+    width: 100%;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .asset-register .page-actions button {
+    padding-inline: 6px;
+  }
+
+  .asset-register .page-intro h1 {
+    white-space: normal;
   }
 
   .page-intro .primary-button,

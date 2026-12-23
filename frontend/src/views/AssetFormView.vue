@@ -4,12 +4,15 @@ import { computed, onMounted, reactive, ref, watch } from "vue";
 import { api, ApiError } from "../api";
 import AppIcon from "../components/AppIcon.vue";
 import PersonSearchSelect from "../components/PersonSearchSelect.vue";
+import { localDate, oneMonthAfter } from "../loanPolicy";
 import type { Asset, Lookups } from "../types";
 
 const props = defineProps<{ lookups: Lookups | null; assetId?: number; isSuperuser: boolean }>();
 const emit = defineEmits<{ navigate: [path: string] }>();
 const isEditing = computed(() => Boolean(props.assetId));
 
+const originalLoan = ref(false);
+const due = ref("");
 const form = reactive({
   asset_tag: "",
   kingdee_code: "",
@@ -64,6 +67,8 @@ async function loadAsset() {
   error.value = "";
   try {
     const asset = await api<Asset>(`/assets/${props.assetId}/`);
+    originalLoan.value = asset.status === "loaned";
+    due.value = asset.expected_return_at || "";
     Object.assign(form, {
       asset_tag: asset.asset_tag,
       kingdee_code: asset.kingdee_code,
@@ -104,6 +109,7 @@ async function save() {
   delete cleanedCustomData.responsible_person;
   const payload = {
     ...assetFields,
+    ...(form.status === "loaned" && !originalLoan.value ? { expected_return_at: due.value } : {}),
     category: Number(form.category),
     assigned_to: form.assigned_to ? Number(form.assigned_to) : null,
     current_location: form.current_location ? Number(form.current_location) : null,
@@ -259,13 +265,22 @@ onMounted(loadAsset);
               </select>
               <small v-if="fieldError('status')" class="field-error">{{ fieldError("status") }}</small>
             </label>
+            <label v-if="form.status === 'loaned'">
+              <span>预计归还日期 <b v-if="!originalLoan">*</b></span>
+              <template v-if="originalLoan">
+                <input :value="due || '待补录'" readonly />
+                <small>请在资产详情办理延期或补录日期。</small>
+              </template>
+              <input v-else v-model="due" type="date" :min="localDate()" :max="oneMonthAfter(localDate())" required />
+              <small v-if="fieldError('expected_return_at')" class="field-error">{{ fieldError("expected_return_at") }}</small>
+            </label>
             <label class="checkbox-field">
               <input v-model="form.is_requestable" type="checkbox" />
               <span>允许员工申请</span>
             </label>
             <label>
-              <span>责任人</span>
-              <PersonSearchSelect v-model="form.assigned_to" :users="props.lookups?.users || []" placeholder="输入中文姓名搜索" />
+              <span>责任人 <b v-if="['assigned', 'loaned'].includes(form.status)">*</b></span>
+              <PersonSearchSelect v-model="form.assigned_to" :users="props.lookups?.users || []" :required="['assigned', 'loaned'].includes(form.status)" placeholder="输入中文姓名搜索" />
               <small v-if="fieldError('assigned_to')" class="field-error">{{ fieldError("assigned_to") }}</small>
             </label>
             <label>

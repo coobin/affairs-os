@@ -5,12 +5,14 @@ from datetime import timedelta
 from celery import shared_task
 from django.contrib.auth import get_user_model
 from django.conf import settings
+from django.core.cache import cache
 from django.core.mail import send_mail
 from django.db import transaction
 from django.db.models import Q
 from django.utils import timezone
 
-from .models import Asset, Contract, EmailNotification, Vehicle
+from .models import Asset, AssetImage, Contract, EmailNotification, PendingAssetImageDelete, Vehicle
+from .nextcloud import NextcloudStorageError, storage as nextcloud_storage
 from .permissions import HIDDEN_SYSTEM_USERNAME, is_hidden_superuser
 from .contract_reminders import contracts_for_expiry, expiry_reminder_stage
 
@@ -19,6 +21,28 @@ User = get_user_model()
 
 
 logger = logging.getLogger(__name__)
+
+
+@shared_task(ignore_result=True)
+def mark_background_activity():
+    cache.set("affairs-os:worker-active", True, timeout=180)
+
+
+@shared_task
+def cleanup_asset_images():
+    # 先认领单个任务再访问存储，避免长时间持有数据库锁。中断后可重试，远端 404 视为成功。
+    now = timezone.now()
+    pending = PendingAssetImageDelete.objects.filter(retry_at__lte=now)
+    for item in pending.order_by("retry_at")[:50]:
+        if not pending.filter(pk=item.pk).update(retry_at=now + timedelta(minutes=15)):
+            continue
+        if not AssetImage.objects.filter(remote_path=item.remote_path).exists():
+            try:
+                nextcloud_storage.delete(item.remote_path)
+            except NextcloudStorageError:
+                logger.warning("资产图片清理失败，稍后重试，任务 %s", item.pk)
+                continue
+        item.delete()
 
 
 @shared_task(bind=True, max_retries=4)

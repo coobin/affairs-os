@@ -37,6 +37,7 @@ from .views import (
     VehicleExpenseViewSet,
     VehicleViewSet,
     health,
+    ready,
 )
 
 router = DefaultRouter()
@@ -63,6 +64,7 @@ router.register("purchase-orders", PurchaseOrderViewSet, basename="purchase-orde
 
 urlpatterns = [
     path("health/", health, name="health"),
+    path("ready/", ready, name="ready"),
     path("auth/oidc/login/", OIDCLoginView.as_view(), name="oidc-login"),
     path("auth/oidc/callback/", OIDCCallbackView.as_view(), name="oidc-callback"),
     path("auth/oidc/complete/", OIDCCompleteView.as_view(), name="oidc-complete"),

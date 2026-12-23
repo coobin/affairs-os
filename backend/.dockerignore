@@ -1,0 +1,10 @@
+*
+!assets/
+!config/
+!entrypoint.sh
+!manage.py
+!requirements.txt
+**/__pycache__/
+**/*.py[cod]
+**/.DS_Store
+**/.env*

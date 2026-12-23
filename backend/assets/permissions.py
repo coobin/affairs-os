@@ -30,7 +30,7 @@ def is_hidden_superuser(user):
     )
 
 
-def management_scopes(user):
+def management_scopes(user, *, disabled=None):
     if not user or not user.is_authenticated:
         return []
     if is_hidden_superuser(user):
@@ -45,10 +45,11 @@ def management_scopes(user):
         return scopes
     from .models import ModuleToggle
 
-    disabled = set(
-        ModuleToggle.objects.filter(code__in=scopes, is_enabled=False)
-        .values_list("code", flat=True)
-    )
+    if disabled is None:
+        disabled = set(
+            ModuleToggle.objects.filter(code__in=scopes, is_enabled=False)
+            .values_list("code", flat=True)
+        )
     return [scope for scope in scopes if scope not in disabled]
 
 

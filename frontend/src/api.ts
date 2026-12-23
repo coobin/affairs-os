@@ -4,7 +4,7 @@ const USER_KEY = "affairs_os_user";
 export class ApiError extends Error {
   errors: Record<string, unknown>;
 
-  constructor(message: string, errors: Record<string, unknown> = {}) {
+  constructor(message: string, errors: Record<string, unknown> = {}, readonly status?: number) {
     super(message);
     this.errors = errors;
   }
@@ -54,6 +54,7 @@ export async function api<T>(
     throw new ApiError(
       payload.message || "操作未完成，请稍后重试。",
       payload.errors || {},
+      response.status,
     );
   }
   return payload as T;
