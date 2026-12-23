@@ -238,6 +238,7 @@ onMounted(loadAssets);
             <tr>
               <th>资产标签</th>
               <th>资产</th>
+              <th>主要配置</th>
               <th>状态</th>
               <th>责任人 / 部门</th>
               <th>当前地点</th>
@@ -253,6 +254,9 @@ onMounted(loadAssets);
                 </span>
               </td>
               <td><strong>{{ asset.name }}</strong><small>{{ asset.category_class_type_label }} · {{ asset.category_name }}</small></td>
+              <td>
+                <span class="asset-specification" :title="asset.specification">{{ asset.specification || "—" }}</span>
+              </td>
               <td><StatusPill :status="asset.status" :label="asset.status_label" /></td>
               <td><strong>{{ asset.assignee_name || "—" }}</strong><small>{{ asset.department_name || "暂无归属部门" }}</small></td>
               <td>{{ asset.location_name || "未设置" }}</td>

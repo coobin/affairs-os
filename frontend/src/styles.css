@@ -925,6 +925,10 @@ textarea {
   overflow-x: auto;
 }
 
+.asset-table-panel .asset-table-wrap {
+  position: relative;
+}
+
 .asset-table {
   width: 100%;
   border-collapse: collapse;
@@ -972,8 +976,13 @@ textarea {
   font-size: 0.72rem;
 }
 
+.asset-table.compact {
+  min-width: 58rem;
+}
+
 .asset-table.compact th {
   padding: 10px 14px;
+  white-space: nowrap;
 }
 
 .asset-table.compact td {
@@ -990,6 +999,16 @@ textarea {
 
 .asset-table.compact .table-tag i {
   height: 24px;
+}
+
+.asset-specification {
+  display: -webkit-box;
+  min-width: 8rem;
+  max-width: 16rem;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
 }
 
 .asset-list-pagination {
@@ -3821,6 +3840,11 @@ label b {
   .masthead {
     grid-template-columns: 170px 1fr auto;
     padding: 0 18px;
+  }
+
+  .asset-table.compact th,
+  .asset-table.compact td {
+    padding-inline: 8px;
   }
 
   .primary-nav button {
