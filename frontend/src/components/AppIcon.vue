@@ -63,6 +63,11 @@ defineProps<{
     <template v-else-if="name === 'clock'">
       <circle cx="12" cy="12" r="9" /><path d="M12 7v5l3 2" />
     </template>
+    <template v-else-if="name === 'car'">
+      <path d="m5 10 1.6-4.6A2 2 0 0 1 8.5 4h7a2 2 0 0 1 1.9 1.4L19 10M3 9l2 1h14l2-1" />
+      <rect x="3" y="10" width="18" height="8" rx="2" />
+      <path d="M5 18v2M19 18v2M6 14h2M16 14h2" />
+    </template>
     <template v-else-if="name === 'logout'">
       <path d="M10 17l5-5-5-5M15 12H3M15 4h4a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-4" />
     </template>

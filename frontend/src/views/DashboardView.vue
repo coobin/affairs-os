@@ -21,42 +21,48 @@ const dateLabel = computed(() =>
 
 const taskItems = computed(() => {
   if (!data.value) return [];
-  const items: Array<{ label: string; hint: string; count: number; path: string; hot?: boolean }> = [];
+  const items: Array<{ icon: string; label: string; hint: string; count: number; path: string; hot?: boolean }> = [];
   if (props.scopes.includes("assets")) {
     items.push({
+      icon: "clock",
       label: "借用已经超期",
-      hint: "需要联系借用人归还",
+      hint: "联系借用人归还资产",
       count: data.value.tasks.overdue_loans,
       path: "/assets?status=loaned&overdue=1",
       hot: true,
     });
     items.push({
+      icon: "request",
       label: "借用延期待审核",
       hint: "处理借用人的延期申请",
       count: data.value.admin_tasks.pending_loan_extensions,
       path: "/requests",
     });
-    for (const [group, label, hint] of [
-      ["handover", "停用账号待交接", "核对实物后办理归还或移交新责任人"],
-      ["missing_return", "借用缺少归还日期", "补录约定日期或转长期领用"],
-      ["missing_specification", "主要配置待补充", "核对设备资料并填写主要配置"],
-    ] as const) {
-      const count = data.value.tasks[group];
-      if (count) items.push({ label, hint, count, path: '/assets?group=' + group, hot: group === "handover" });
+    if (data.value.tasks.handover) {
+      items.push({
+        icon: "user",
+        label: "停用账号待交接",
+        hint: "核对实物后办理归还或移交新责任人",
+        count: data.value.tasks.handover,
+        path: "/assets?group=handover",
+        hot: true,
+      });
     }
   }
   if (props.scopes.includes("contracts")) {
     items.push({
+      icon: "calendar",
       label: "合同即将到期",
-      hint: "到期前45/30/15/7天、当天及逾期每日",
+      hint: "核对到期合同，跟进续签安排",
       count: data.value.admin_tasks.expiring_contracts,
       path: "/contracts?due=1",
     });
   }
   if (props.scopes.includes("vehicles")) {
     items.push({
+      icon: "car",
       label: "车辆保险/年检到期",
-      hint: "到期前45/30/15/7天、当天及逾期每日",
+      hint: "查看需要续保或年检的车辆",
       count: data.value.admin_tasks.vehicle_insurance_due,
       path: "/vehicles?tab=vehicles&insurance_due=1",
     });
@@ -106,15 +112,11 @@ onMounted(async () => {
     <div v-if="loading" class="loading-block">正在整理资产事项…</div>
     <div v-else-if="error" class="error-block">{{ error }}</div>
 
-    <template v-else-if="data">
-      <section
-        v-if="taskItems.length"
-        class="workbench"
-        :style="scopes.includes('assets') ? undefined : { gridTemplateColumns: '1fr' }"
-      >
+    <div v-else-if="data" class="dashboard-content">
+      <section v-if="taskItems.length" class="workbench">
         <div v-if="scopes.includes('assets')" class="ledger-summary">
           <div class="summary-heading">
-            <p class="eyebrow">资产总览</p>
+            <h2>资产总览</h2>
             <strong class="big-number">{{ data.summary.total }}</strong>
             <span>件资产在册</span>
           </div>
@@ -122,44 +124,50 @@ onMounted(async () => {
             <button @click="emit('navigate', '/assets?group=responsible')">
               <span><i class="signal assigned"></i>已分配责任人</span>
               <strong>{{ data.summary.assigned }}</strong>
+              <AppIcon name="chevron-right" :size="16" />
             </button>
             <button @click="emit('navigate', '/assets?status=available')">
               <span><i class="signal available"></i>在库</span>
               <strong>{{ data.summary.available }}</strong>
+              <AppIcon name="chevron-right" :size="16" />
             </button>
           </div>
         </div>
 
         <div class="task-board">
-          <div class="section-title">
-            <div>
-              <p class="eyebrow">待办事项</p>
-              <h2>需要你处理</h2>
-            </div>
-            <span>{{ taskTotal }} 项</span>
+          <div class="task-heading">
+            <h2>待办事项</h2>
+            <span>共 {{ taskTotal }} 项</span>
           </div>
 
-          <button v-for="(item, index) in taskItems" :key="item.path" class="task-row" @click="emit('navigate', item.path)">
-            <span class="task-index">{{ String(index + 1).padStart(2, '0') }}</span>
+          <button v-for="item in taskItems" :key="item.path" class="task-row" @click="emit('navigate', item.path)">
+            <AppIcon :name="item.icon" :size="19" />
             <span class="task-copy"><strong>{{ item.label }}</strong><small>{{ item.hint }}</small></span>
-            <strong class="task-count" :class="{ hot: item.hot }">{{ item.count }}</strong>
-            <AppIcon name="chevron-right" :size="18" />
+            <strong class="task-count" :class="{ hot: item.hot && item.count > 0 }">{{ item.count }}</strong>
+            <AppIcon name="chevron-right" :size="16" />
           </button>
         </div>
       </section>
 
-      <section class="admin-todo-grid">
-        <button v-if="scopes.includes('vehicles')" @click="emit('navigate','/vehicles')"><span>派车待审批</span><strong>{{ data.admin_tasks.pending_vehicle_dispatches }}</strong><small>查看用车申请</small></button>
-        <button v-if="scopes.includes('procurement')" @click="emit('navigate','/procurement')"><span>采购待审批</span><strong>{{ data.admin_tasks.pending_purchase_requests }}</strong><small>查看采购申请</small></button>
+      <section v-if="scopes.includes('vehicles') || scopes.includes('procurement')" class="admin-todo-grid" aria-label="审批事项">
+        <button v-if="scopes.includes('vehicles')" @click="emit('navigate', '/vehicles')">
+          <AppIcon name="car" />
+          <span class="task-copy"><strong>派车待审批</strong><small>查看用车申请</small></span>
+          <strong class="task-count">{{ data.admin_tasks.pending_vehicle_dispatches }}</strong>
+          <AppIcon name="chevron-right" :size="16" />
+        </button>
+        <button v-if="scopes.includes('procurement')" @click="emit('navigate', '/procurement')">
+          <AppIcon name="inventory" />
+          <span class="task-copy"><strong>采购待审批</strong><small>查看采购申请</small></span>
+          <strong class="task-count">{{ data.admin_tasks.pending_purchase_requests }}</strong>
+          <AppIcon name="chevron-right" :size="16" />
+        </button>
       </section>
 
       <section v-if="scopes.includes('assets')" class="dashboard-lower">
         <div class="activity-panel">
           <div class="section-title">
-            <div>
-              <p class="eyebrow">最近流转</p>
-              <h2>流转记录</h2>
-            </div>
+            <h2>最近流转记录</h2>
             <button class="text-button" @click="emit('navigate', '/assets?all=1')">查看全部</button>
           </div>
 
@@ -177,12 +185,11 @@ onMounted(async () => {
         </div>
 
         <aside class="quick-panel">
-          <p class="eyebrow">快速办理</p>
-          <h2>从一个动作开始</h2>
+          <h2>快速办理</h2>
           <button @click="emit('navigate', '/assets?all=1')"><AppIcon name="asset" />借用或归还</button>
           <button @click="emit('navigate', '/assets/new')"><AppIcon name="plus" />登记新到资产</button>
         </aside>
       </section>
-    </template>
+    </div>
   </div>
 </template>
