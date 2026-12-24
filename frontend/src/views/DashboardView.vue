@@ -66,6 +66,22 @@ const taskItems = computed(() => {
       count: data.value.admin_tasks.vehicle_insurance_due,
       path: "/vehicles?tab=vehicles&insurance_due=1",
     });
+    items.push({
+      icon: "map",
+      label: "派车待审批",
+      hint: "查看用车申请",
+      count: data.value.admin_tasks.pending_vehicle_dispatches,
+      path: "/vehicles",
+    });
+  }
+  if (props.scopes.includes("procurement")) {
+    items.push({
+      icon: "inventory",
+      label: "采购待审批",
+      hint: "查看采购申请",
+      count: data.value.admin_tasks.pending_purchase_requests,
+      path: "/procurement",
+    });
   }
   return items;
 });
@@ -147,21 +163,6 @@ onMounted(async () => {
             <AppIcon name="chevron-right" :size="16" />
           </button>
         </div>
-      </section>
-
-      <section v-if="scopes.includes('vehicles') || scopes.includes('procurement')" class="admin-todo-grid" aria-label="审批事项">
-        <button v-if="scopes.includes('vehicles')" @click="emit('navigate', '/vehicles')">
-          <AppIcon name="car" />
-          <span class="task-copy"><strong>派车待审批</strong><small>查看用车申请</small></span>
-          <strong class="task-count">{{ data.admin_tasks.pending_vehicle_dispatches }}</strong>
-          <AppIcon name="chevron-right" :size="16" />
-        </button>
-        <button v-if="scopes.includes('procurement')" @click="emit('navigate', '/procurement')">
-          <AppIcon name="inventory" />
-          <span class="task-copy"><strong>采购待审批</strong><small>查看采购申请</small></span>
-          <strong class="task-count">{{ data.admin_tasks.pending_purchase_requests }}</strong>
-          <AppIcon name="chevron-right" :size="16" />
-        </button>
       </section>
 
       <section v-if="scopes.includes('assets')" class="dashboard-lower">
