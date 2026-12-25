@@ -3487,69 +3487,86 @@ label b {
   font-size: 0.7rem;
 }
 
-.my-loan-grid {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 14px;
-  padding: 20px 28px 28px;
+.held-loans {
+  margin: 0 0 18px;
 }
 
-.my-loan-card {
-  padding: 18px;
-  border: 1px solid var(--line);
-  border-radius: 12px;
-  background: #fbfcfc;
+.held-item {
+  padding: 22px 28px;
+  overflow-wrap: anywhere;
+  scroll-margin-top: 100px;
 }
 
-.my-loan-card-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-}
-
-.my-loan-card-head > strong {
-  color: var(--ink-soft);
-  font: 700 0.72rem "DIN Alternate", monospace;
-}
-
-.my-loan-card h3 {
-  margin: 16px 0 5px;
-  font-size: 1rem;
-}
-
-.my-loan-card > p {
-  min-height: 1.3em;
-  margin: 0;
-  color: var(--ink-soft);
-  font-size: 0.74rem;
-}
-
-.my-loan-card dl {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 11px;
-  margin: 18px 0 0;
-}
-
-.my-loan-card dl div {
-  padding-top: 9px;
+.held-item + .held-item {
   border-top: 1px solid var(--line);
 }
 
-.my-loan-card dt {
-  color: #7d8c95;
-  font-size: 0.64rem;
+.held-heading {
+  display: grid;
+  grid-template-columns: minmax(0, 1.5fr) 1fr 1fr auto;
+  align-items: center;
+  gap: 18px;
+  font-size: .85rem;
 }
 
-.my-loan-card dd {
-  margin: 4px 0 0;
-  font-size: 0.73rem;
-  font-weight: 650;
+.held-heading strong { font-size: 1rem; }
+.held-heading small {
+  display: block;
+  margin-top: 9px;
+  font-size: .77rem;
+  color: var(--ink-soft);
 }
-
-.my-loan-card dd.overdue {
-  color: var(--red);
+.held-heading .ticket-type { display: inline-block; padding: 3px 8px; }
+.held-details { color: var(--ink-soft); font-size: .78rem; }
+.held-details summary { margin-top: 12px; color: var(--blue); cursor: pointer; width: fit-content; }
+.held-item .extension-form { max-width: 560px; }
+.held-item .extension-form label { font-size: .82rem; }
+.new-loan { margin-bottom: 22px; }
+.ticket-type.urgent, .extra-warning {
+  color: #8a420f;
+  background: #fff5e7;
+  border-color: #ebc99d;
+}
+.extra-warning {
+  margin-top: 10px;
+  padding: 14px;
+  border-left: 3px solid var(--orange);
+  border-radius: 4px;
+  overflow-wrap: anywhere;
+}
+.request-form .extra-warning { display: grid; gap: 9px; margin-top: 0; font-size: .83rem; }
+.request-form .extra-warning button { justify-self: start; }
+.loan-choice {
+  color: var(--ink);
+  background: var(--paper);
+  width: min(460px, 94vw);
+  border: none;
+  border-radius: var(--radius);
+  padding: clamp(18px, 4vw, 28px);
+  box-shadow: var(--shadow);
+  font-size: .88rem;
+  overflow-wrap: anywhere;
+}
+.loan-choice h2 { margin: 0; font-size: 1.18rem; }
+.loan-choice::backdrop { background: rgb(23 34 45 / 42%); }
+.loan-choice p, .choice-item span { color: var(--ink-soft); line-height: 1.6; }
+.choice-item {
+  display: grid;
+  gap: 8px;
+  padding: 18px 0;
+  border-top: 1px solid var(--line);
+}
+.choice-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; justify-content: space-between; }
+.extension-review { scroll-margin-top: 100px; }
+.request-ticket .ticket-main { min-width: 0; overflow-wrap: anywhere; }
+@media (max-width: 840px) {
+  .held-heading { grid-template-columns: 1fr 1fr; }
+  .held-heading > :first-child { grid-column: 1 / -1; }
+  .held-heading button { grid-column: 1 / -1; }
+  .held-item, .request-ledger-head { padding: 18px; }
+  .held-item .extension-form label, .held-item .extension-form input { min-width: 0; }
+  .request-page .request-workspace { grid-template-columns: minmax(0, 1fr); }
+  .request-page .request-form { position: static; padding: 18px; }
 }
 
 .extension-review {
@@ -4115,10 +4132,6 @@ label b {
     grid-template-columns: 1fr;
   }
 
-  .my-loan-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-
   .request-form {
     position: static;
   }
@@ -4134,6 +4147,16 @@ label b {
 }
 
 @media (max-width: 560px) {
+  .page-intro.request-intro { display: flex; flex-direction: row; align-items: center; gap: 8px; }
+  .request-intro .request-counter { min-width: 0; padding: 0; }
+  .request-intro .request-counter strong { font-size: 1.55rem; }
+  .request-page .request-ledger-head h2 { font-size: 1.1rem; margin: 0; }
+  .request-page .request-ledger-head { align-items: center; }
+  .request-page .ticket-type { padding-inline: 4px; }
+  .request-page .request-counter { white-space: nowrap; }
+  .request-page .request-ticket { gap: 10px; }
+  .request-page .ticket-main .extra-warning { grid-column: 1 / -1; padding: 10px; font-size: .82rem; }
+  .held-item .extension-form button { width: 100%; }
   h1 {
     font-size: 2.15rem;
   }
@@ -4156,11 +4179,6 @@ label b {
   .request-ticket.history {
     grid-template-columns: 62px 1fr;
     padding: 17px;
-  }
-
-  .my-loan-grid {
-    grid-template-columns: 1fr;
-    padding: 16px;
   }
 
   .request-ticket > time {

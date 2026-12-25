@@ -46,3 +46,21 @@ def validate_loan_extension(asset: Asset, due: date, field="expected_return_at")
         raise ValidationError({field: "每次延期最多一个月，从当前预计归还日期起计算。"})
     if current_loan_extension_count(asset) >= MAX_LOAN_EXTENSIONS:
         raise ValidationError({field: "同一次借用最多延期三次，已达上限，请先归还资产。"})
+
+
+def matching_loans(user, category_name):
+    # 列表页批量预取，提交和分配时则直接读取当前持有状态。
+    if hasattr(user, "active_loans"):
+        return [asset for asset in user.active_loans if asset.category.name == category_name]
+    return list(Asset.objects.filter(
+        assigned_to=user, status=Asset.Status.LOANED, category__name=category_name,
+    ).prefetch_related("events").order_by("asset_tag"))
+
+
+def validate_additional_loan(loans, reason):
+    if not loans:
+        return
+    if any(current_loan_extension_count(asset) >= MAX_LOAN_EXTENSIONS for asset in loans):
+        raise ValidationError({"additional_reason": "同类设备已达到三次延期上限，请先归还或联系管理员。"})
+    if not reason:
+        raise ValidationError({"additional_reason": "已借用同类设备，继续使用请申请延期。另借一台须填写额外借用原因。"})

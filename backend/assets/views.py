@@ -12,10 +12,10 @@ from django.contrib.auth import get_user_model
 from django.core.cache import cache
 from django.http import FileResponse, HttpResponse, HttpResponseRedirect, StreamingHttpResponse
 import openpyxl
-from django.db import DatabaseError, connection, transaction
+from django.db import DatabaseError, IntegrityError, connection, transaction
 from redis.exceptions import RedisError
 from django.db.models.deletion import ProtectedError
-from django.db.models import Count, F, Max, Q, Sum
+from django.db.models import Count, Exists, F, Max, OuterRef, Prefetch, Q, Sum
 from django.db.models.functions import ExtractMonth
 from django.utils import timezone
 from django.utils.http import content_disposition_header
@@ -76,7 +76,7 @@ from .models import (
 )
 from .oidc import oauth, sync_oidc_user
 from .middleware import mark_operation
-from .loan_policy import validate_loan_extension
+from .loan_policy import matching_loans, validate_additional_loan, validate_loan_extension
 from .nextcloud import NextcloudStorageError, storage as nextcloud_storage
 from .notifications import (
     notify_inventory_transaction,
@@ -723,6 +723,19 @@ class DashboardView(APIView):
                 | Q(insurance_expires_at__in=reminder_dates)
                 | Q(inspection_expires_at__in=reminder_dates)
             ).exclude(status=Vehicle.Status.RETIRED)
+        loan_counts = {"pending_loans": 0, "pending_additional_loans": 0}
+        if "assets" in scopes or "inventory" in scopes:
+            pending = AssetRequest.objects.filter(
+                request_type=AssetRequest.RequestType.LOAN, requested_item_type=AssetRequest.ItemType.ASSET,
+                status=AssetRequest.Status.PENDING,
+            ).annotate(has_matching_loan=Exists(Asset.objects.filter(
+                assigned_to_id=OuterRef("requester_id"), category__name=OuterRef("requested_name"),
+                status=Asset.Status.LOANED,
+            )))
+            extra = Q(additional_reason__isnull=False) | Q(has_matching_loan=True)
+            loan_counts = pending.aggregate(
+                pending_loans=Count("pk", filter=~extra), pending_additional_loans=Count("pk", filter=extra),
+            )
         pending_loan_extensions = (
             LoanExtensionRequest.objects.filter(status=LoanExtensionRequest.Status.PENDING).count()
             if "assets" in scopes
@@ -738,6 +751,7 @@ class DashboardView(APIView):
                 "tasks": {name: count for name, count in counts.items() if name != "responsible"},
                 "admin_tasks": {
                     "pending_vehicle_dispatches": VehicleDispatch.objects.filter(status=VehicleDispatch.Status.PENDING).count() if "vehicles" in scopes else 0,
+                    **loan_counts,
                     "pending_loan_extensions": pending_loan_extensions,
                     "vehicle_insurance_due": vehicle_insurance_due.count(),
                     "pending_purchase_requests": PurchaseRequest.objects.filter(status=PurchaseRequest.Status.PENDING).count() if "procurement" in scopes else 0,
@@ -1037,7 +1051,11 @@ class AssetRequestViewSet(viewsets.ModelViewSet):
             "inventory_item",
             "issued_inventory_transaction",
             "handled_by",
-        )
+        ).prefetch_related(Prefetch(
+            "requester__assigned_assets",
+            queryset=Asset.objects.filter(status=Asset.Status.LOANED).select_related("category").prefetch_related("events"),
+            to_attr="active_loans",
+        ))
         mine_only = self.request.query_params.get("mine", "").lower() in {"1", "true", "yes"}
         if mine_only or not user_can_manage_requests(self.request.user):
             queryset = queryset.filter(requester=self.request.user)
@@ -1045,6 +1063,18 @@ class AssetRequestViewSet(viewsets.ModelViewSet):
         if status_value:
             queryset = queryset.filter(status=status_value)
         return queryset
+
+    def create(self, request, *args, **kwargs):
+        try:
+            with transaction.atomic():
+                return super().create(request, *args, **kwargs)
+        except IntegrityError as exc:
+            # 两次并发提交可能同时通过序列化校验，唯一索引只允许第一笔入库。
+            if getattr(getattr(exc.__cause__, "diag", None), "constraint_name", "") == "one_pending_loan_per_category" or (
+                "UNIQUE constraint failed: assets_assetrequest.requester_id, assets_assetrequest.requested_name" in str(exc)
+            ):
+                return Response({"message": "已有同类借用申请待分配，请查看进度。"}, status=400)
+            raise
 
     def perform_create(self, serializer):
         asset_request = serializer.save(requester=self.request.user)
@@ -1061,7 +1091,17 @@ class AssetRequestViewSet(viewsets.ModelViewSet):
             "assigned_to",
             "custodian_department",
         ).prefetch_related("events").order_by("expected_return_at", "asset_tag")
-        return Response(AssetListSerializer(assets, many=True).data)
+        data = AssetListSerializer(assets, many=True).data
+        for row, asset in zip(data, assets):
+            row["loaned_at"] = None
+            for event in asset.events.all():
+                if event.action == AssetEvent.Action.LOANED:
+                    if event.to_user_id == asset.assigned_to_id:
+                        row["loaned_at"] = timezone.localdate(event.happened_at)
+                    break
+                if event.from_status != Asset.Status.LOANED or event.to_status != Asset.Status.LOANED:
+                    break
+        return Response(data)
 
     @action(detail=False, methods=["get"], url_path="device-options")
     def device_options(self, request):
@@ -1157,6 +1197,9 @@ class AssetRequestViewSet(viewsets.ModelViewSet):
             return Response({"message": "请分配与申请类型一致的设备。"}, status=400)
         action_notes = str(request.data.get("manager_notes") or "").strip()
         if asset_request.request_type == AssetRequest.RequestType.LOAN:
+            validate_additional_loan(
+                matching_loans(asset_request.requester, asset_request.requested_name), asset_request.additional_reason,
+            )
             action_notes = action_notes or str(asset_request.reason or "").strip()
         action_result = perform_asset_action(
             asset=asset,

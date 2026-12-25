@@ -382,6 +382,7 @@ class AssetRequest(TimeStampedModel):
     )
     requested_name = models.CharField("设备名称", max_length=120, db_index=True)
     reason = models.CharField("用途说明", max_length=500, blank=True)
+    additional_reason = models.CharField("额外借用原因", max_length=500, null=True, blank=True)
     needed_at = models.DateField("领用时间", null=True, blank=True, db_index=True)
     expected_return_at = models.DateField("预计归还", null=True, blank=True)
     requested_quantity = models.PositiveIntegerField("申请数量", default=1)
@@ -432,6 +433,13 @@ class AssetRequest(TimeStampedModel):
         indexes = [
             models.Index(fields=["requester", "status"], name="asset_req_user_status_idx"),
             models.Index(fields=["requested_name", "status"], name="asset_req_name_status_idx"),
+        ]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["requester", "requested_name"],
+                condition=models.Q(status="pending", request_type="loan", requested_item_type="asset"),
+                name="one_pending_loan_per_category",
+            ),
         ]
         verbose_name = "资产领用借用申请"
         verbose_name_plural = "资产领用借用申请"

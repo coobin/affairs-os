@@ -2261,7 +2261,8 @@ class EmailNotificationTests(TestCase):
             recipient_email="manager@example.com",
         )
         self.assertIn("今天到期", requester_notification.subject)
-        self.assertIn("请按时归还或联系管理员办理续借", requester_notification.body)
+        self.assertIn("继续使用原设备无需重新借用", requester_notification.body)
+        self.assertIn(f"申请延期 https://assets.example.com/requests?extend={self.asset.pk}", requester_notification.body)
         self.assertIn("今天共 1 件到期", manager_notification.subject)
         self.assertFalse(EmailNotification.objects.filter(event_type="loan_overdue").exists())
 

@@ -20,6 +20,8 @@ export type AssetRequest = {
   requested_item_type: "asset" | "inventory";
   requested_item_type_label: string;
   requested_name: string;
+  additional_reason: string | null;
+  current_loans: Pick<Asset, "asset_tag" | "name" | "expected_return_at" | "loan_extension_count">[];
   reason: string;
   needed_at: string | null;
   expected_return_at: string | null;
@@ -226,6 +228,7 @@ export type Asset = {
   purchase_cost: string | null;
   warranty_expires_at: string | null;
   expected_return_at: string | null;
+  loaned_at?: string | null;
   loan_extension_count: number;
   notes: string;
   custom_data: Record<string, unknown>;
@@ -281,6 +284,8 @@ export type Dashboard = {
     missing_specification: number;
   };
   admin_tasks: {
+    pending_loans: number;
+    pending_additional_loans: number;
     pending_loan_extensions: number;
     pending_vehicle_dispatches: number;
     vehicle_insurance_due: number;

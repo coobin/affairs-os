@@ -114,7 +114,14 @@ async function logout() {
   navigate("/");
 }
 
+const returnKey = "loan_extension_target";
 function redirectToOidc() {
+  const target = new URLSearchParams(window.location.search).get("extend") || "";
+  if (window.location.pathname === "/requests" && /^[1-9]\d*$/.test(target)) {
+    sessionStorage.setItem(returnKey, target);
+  } else {
+    sessionStorage.removeItem(returnKey);
+  }
   authRedirecting.value = true;
   window.location.replace("/api/v1/auth/oidc/login/");
 }
@@ -122,6 +129,9 @@ function redirectToOidc() {
 function onSessionExpired() {
   user.value = null;
   lookups.value = null;
+  if (window.location.pathname === "/requests" && new URLSearchParams(window.location.search).has("extend")) {
+    redirectToOidc();
+  }
 }
 
 onMounted(async () => {
@@ -143,8 +153,10 @@ onMounted(async () => {
       );
       setSession(result.token, result.user);
       user.value = result.user;
-      window.history.replaceState({}, "", result.user.management_scopes.length ? "/" : "/requests");
-      path.value = window.location.pathname;
+      const target = sessionStorage.getItem(returnKey) || "";
+      sessionStorage.removeItem(returnKey);
+      path.value = /^[1-9]\d*$/.test(target) ? `/requests?extend=${target}` : homePath.value;
+      window.history.replaceState({}, "", path.value);
     } catch (error) {
       authError.value = error instanceof Error ? error.message : "登录未完成，请重试。";
       clearSession();
@@ -167,7 +179,7 @@ onMounted(async () => {
       }
       if (!user.value?.management_scopes?.length && path.value === "/") navigate("/requests");
     } catch {
-      logout();
+      if (getToken()) logout();
     }
   }
 });
@@ -219,7 +231,7 @@ onUnmounted(() => {
 
     <main class="app-main">
       <DashboardView v-if="route.name === 'dashboard'" :scopes="user.management_scopes" @navigate="navigate" />
-      <RequestsView v-else-if="route.name === 'requests'" :can-manage="hasScope('assets') || hasScope('inventory')" />
+      <RequestsView v-else-if="route.name === 'requests'" :key="path" :can-review-extensions="hasScope('assets')" :can-manage="hasScope('assets') || hasScope('inventory')" />
       <VehiclesView v-else-if="route.name === 'vehicles'" :lookups="lookups" :can-manage="hasScope('vehicles')" :is-superuser="user.is_superuser" />
       <ProcurementView v-else-if="route.name === 'procurement'" :can-manage="hasScope('procurement')" />
       <ExpensesView v-else-if="route.name === 'expenses'" :lookups="lookups" />

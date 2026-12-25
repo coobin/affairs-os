@@ -10,8 +10,10 @@ from django.core.mail import send_mail
 from django.db import transaction
 from django.db.models import Q
 from django.utils import timezone
+from django.utils.html import escape, format_html, format_html_join
 
-from .models import Asset, AssetImage, Contract, EmailNotification, PendingAssetImageDelete, Vehicle
+from .loan_policy import MAX_LOAN_EXTENSIONS, current_loan_extension_count, one_month_after
+from .models import Asset, AssetImage, Contract, EmailNotification, LoanExtensionRequest, PendingAssetImageDelete, Vehicle
 from .nextcloud import NextcloudStorageError, storage as nextcloud_storage
 from .permissions import HIDDEN_SYSTEM_USERNAME, is_hidden_superuser
 from .contract_reminders import contracts_for_expiry, expiry_reminder_stage
@@ -45,6 +47,31 @@ def cleanup_asset_images():
         item.delete()
 
 
+def loan_reminder_html(body):
+    # 仅将系统生成的本站延期链接渲染为按钮，资产名称等内容一律转义。
+    prefix = f"{settings.FRONTEND_URL.rstrip('/')}/requests?extend="
+    def render(line):
+        label, _, url = line.partition(" ")
+        if label in {"申请延期", "查看延期进度"} and url.startswith(prefix) and url[len(prefix):].isdecimal():
+            return format_html(
+                '<a href="{}" style="display:inline-block;padding:9px 16px;background:#195fa4;'
+                'color:white;border-radius:6px;text-decoration:none">{}</a>', url, label,
+            )
+        return escape(line)
+    return format_html_join("", "{}<br>", ((render(line),) for line in body.splitlines()))
+
+
+def loan_reminder_line(asset, today, pending_ids):
+    line = f"- {asset.asset_tag} · {asset.name}，应于 {asset.expected_return_at:%Y-%m-%d} 归还"
+    if asset.pk in pending_ids:
+        label = "查看延期进度"
+    elif current_loan_extension_count(asset) >= MAX_LOAN_EXTENSIONS or one_month_after(asset.expected_return_at) < today:
+        return f"{line}\n已无法在线延期，请归还或联系管理员。"
+    else:
+        label = "申请延期"
+    return f"{line}\n{label} {settings.FRONTEND_URL.rstrip('/')}/requests?extend={asset.pk}"
+
+
 @shared_task(bind=True, max_retries=4)
 def send_email_notification(self, notification_id):
     stale_before = timezone.now() - timedelta(minutes=15)
@@ -69,6 +96,9 @@ def send_email_notification(self, notification_id):
             settings.DEFAULT_FROM_EMAIL,
             [notification.recipient_email],
             fail_silently=False,
+            html_message=loan_reminder_html(notification.body) if notification.event_type in {
+                "loan_due_tomorrow", "loan_due_today", "loan_overdue",
+            } else None,
         )
     except Exception as exc:
         EmailNotification.objects.filter(pk=notification_id).update(
@@ -144,38 +174,35 @@ def send_daily_operational_notifications():
         ):
             user_inactive_count += 1
 
+    tomorrow = today + timedelta(days=1)
     due_assets = list(
         Asset.objects.filter(
-            status=Asset.Status.LOANED,
-            expected_return_at__lt=today + timedelta(days=1),
-            assigned_to__isnull=False,
-        ).select_related("assigned_to", "category", "current_location")
+            status=Asset.Status.LOANED, expected_return_at__lte=tomorrow, assigned_to__isnull=False,
+        ).select_related("assigned_to", "category").prefetch_related("events")
     )
-    due_today_by_user = defaultdict(list)
-    overdue_by_user = defaultdict(list)
+    pending_ids = set(LoanExtensionRequest.objects.filter(
+        status=LoanExtensionRequest.Status.PENDING, asset_id__in=[a.pk for a in due_assets],
+    ).values_list("asset_id", flat=True))
+    groups = defaultdict(list)
     for asset in due_assets:
-        bucket = (
-            due_today_by_user
-            if asset.expected_return_at == today
-            else overdue_by_user
+        stage = "overdue" if asset.expected_return_at < today else (
+            "due_today" if asset.expected_return_at == today else "due_tomorrow"
         )
-        bucket[asset.assigned_to].append(asset)
-    due_today_assets = [asset for group in due_today_by_user.values() for asset in group]
-    overdue_assets = [asset for group in overdue_by_user.values() for asset in group]
-
-    for user, assets in due_today_by_user.items():
-        lines = "\n".join(
-            f"- {asset.asset_tag} · {asset.name}，应于 {asset.expected_return_at:%Y-%m-%d} 归还"
-            for asset in assets
-        )
+        groups[stage, asset.assigned_to].append(asset)
+    due_today_assets = [a for a in due_assets if a.expected_return_at == today]
+    overdue_assets = [a for a in due_assets if a.expected_return_at < today]
+    for (stage, user), assets in groups.items():
+        timing = {"due_today": "今天到期", "due_tomorrow": "明天到期", "overdue": "已经超期"}[stage]
+        lines = "\n\n".join(loan_reminder_line(a, today, pending_ids) for a in assets)
         queue_email_notification(
-            event_key=f"daily-due-today:{today}:user:{user.pk}",
-            event_type="loan_due_today",
+            event_key=f"daily-{stage.replace('_', '-')}:{today}:user:{user.pk}",
+            event_type=f"loan_{stage}",
             recipients=[user],
-            subject=f"你有 {len(assets)} 件借用资产今天到期",
+            subject=f"你有 {len(assets)} 件借用资产{timing}",
             body=(
-                f"{user.get_full_name() or user.username}，以下借用资产今天到期：\n\n"
-                f"{lines}\n\n请按时归还或联系管理员办理续借。"
+                f"{user.get_full_name() or user.username}，以下借用资产{timing}：\n\n{lines}\n\n"
+                "继续使用原设备无需重新借用。延期获批前，原归还日期仍然有效。"
+                "如已超期，请尽快归还或联系管理员。"
             ),
         )
 
@@ -192,22 +219,6 @@ def send_daily_operational_notifications():
             recipients=notification_manager_users("assets", "inventory"),
             subject=f"借用到期提醒：今天共 {len(due_today_assets)} 件到期",
             body=f"当前有以下借用资产今天到期：\n\n{manager_lines}\n\n请提醒相关责任人按时归还或办理续借。",
-        )
-
-    for user, assets in overdue_by_user.items():
-        lines = "\n".join(
-            f"- {asset.asset_tag} · {asset.name}，应于 {asset.expected_return_at:%Y-%m-%d} 归还"
-            for asset in assets
-        )
-        queue_email_notification(
-            event_key=f"daily-overdue:{today}:user:{user.pk}",
-            event_type="loan_overdue",
-            recipients=[user],
-            subject=f"你有 {len(assets)} 件借用资产已经超期",
-            body=(
-                f"{user.get_full_name() or user.username}，以下借用资产已经超过预计归还日期：\n\n"
-                f"{lines}\n\n请尽快联系管理员办理归还。"
-            ),
         )
 
     if overdue_assets:

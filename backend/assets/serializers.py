@@ -48,7 +48,10 @@ from .department_directory import (
     create_department,
 )
 from .permissions import HIDDEN_SYSTEM_USERNAME, is_hidden_superuser, management_scopes
-from .loan_policy import current_loan_extension_count, validate_loan_extension, validate_loan_period
+from .loan_policy import (
+    current_loan_extension_count, matching_loans, validate_additional_loan,
+    validate_loan_extension, validate_loan_period,
+)
 from .services import align_asset_tag, cancel_pending_extensions, generate_asset_tag, perform_asset_action
 
 User = get_user_model()
@@ -144,6 +147,7 @@ EMAIL_EVENT_LABELS = {
     "loan_extended": "借用延期",
     "loan_extension_pending": "待审核借用延期",
     "loan_extension_rejected": "借用延期驳回",
+    "loan_due_tomorrow": "借用次日到期",
     "loan_due_today": "借用当天到期",
     "loan_due_today_summary": "借用当天到期汇总",
     "loan_overdue": "借用超期",
@@ -699,6 +703,7 @@ class AssetListSerializer(AssetSerializer):
 
 
 class AssetRequestSerializer(serializers.ModelSerializer):
+    current_loans = serializers.SerializerMethodField()
     request_type_label = serializers.CharField(source="get_request_type_display", read_only=True)
     requested_item_type_label = serializers.CharField(source="get_requested_item_type_display", read_only=True)
     status_label = serializers.CharField(source="get_status_display", read_only=True)
@@ -725,6 +730,8 @@ class AssetRequestSerializer(serializers.ModelSerializer):
             "requested_item_type_label",
             "requested_name",
             "reason",
+            "additional_reason",
+            "current_loans",
             "needed_at",
             "expected_return_at",
             "requested_quantity",
@@ -750,6 +757,15 @@ class AssetRequestSerializer(serializers.ModelSerializer):
             "handled_at",
             "manager_notes",
         )
+
+    def get_current_loans(self, obj):
+        if obj.status != AssetRequest.Status.PENDING or obj.request_type != AssetRequest.RequestType.LOAN:
+            return []
+        return [
+            {"asset_tag": a.asset_tag, "name": a.name, "expected_return_at": a.expected_return_at,
+             "loan_extension_count": current_loan_extension_count(a)}
+            for a in matching_loans(obj.requester, obj.requested_name)
+        ]
 
     def get_requester_name(self, obj):
         return obj.requester.get_full_name() or obj.requester.username
@@ -783,6 +799,7 @@ class AssetRequestSerializer(serializers.ModelSerializer):
         if request_type == AssetRequest.RequestType.LOAN:
             validate_loan_period(needed_at, attrs["expected_return_at"])
 
+        additional_reason = (attrs.pop("additional_reason", None) or "").strip()
         if item_type == AssetRequest.ItemType.INVENTORY:
             if request_type != AssetRequest.RequestType.ASSIGN:
                 raise serializers.ValidationError({"requested_item_type": "库存物品只能领用，不能借用。"})
@@ -798,6 +815,17 @@ class AssetRequestSerializer(serializers.ModelSerializer):
             attrs["expected_return_at"] = None
         else:
             requested_name = str(attrs.get("requested_name") or "").strip()
+            if request_type == AssetRequest.RequestType.LOAN:
+                user = self.context["request"].user
+                if AssetRequest.objects.filter(
+                    requester=user, requested_name=requested_name, request_type=request_type,
+                    requested_item_type=item_type, status=AssetRequest.Status.PENDING,
+                ).exists():
+                    raise serializers.ValidationError({"requested_name": "已有同类借用申请待分配，请在我的申请中查看进度。"})
+                loans = matching_loans(user, requested_name)
+                validate_additional_loan(loans, additional_reason)
+                if loans:
+                    attrs["additional_reason"] = additional_reason
             if not Asset.objects.filter(
                 category__name=requested_name,
                 status=Asset.Status.AVAILABLE,

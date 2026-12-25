@@ -6,6 +6,7 @@ from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.db import transaction
 
+from .loan_policy import matching_loans
 from .models import (
     Asset,
     AssetEvent,
@@ -139,13 +140,24 @@ def queue_user_inactive_reminder(user, *, event_key, subject=None, require_open_
 def notify_request_submitted(asset_request: AssetRequest):
     requester_name = _display_name(asset_request.requester)
     request_label = asset_request.get_request_type_display()
+    is_loan = asset_request.request_type == AssetRequest.RequestType.LOAN
+    subject = f"待处理{request_label}申请：{asset_request.requested_name}"
+    warning = ""
+    if is_loan:
+        subject = f"【借用申请】{requester_name}申请借用{asset_request.requested_name}"
+        if asset_request.additional_reason:
+            subject = f"【额外借用】{requester_name}申请再借用一台{asset_request.requested_name}"
+            loans = matching_loans(asset_request.requester, asset_request.requested_name)
+            warning = f"申请人当前已借用同类设备 {len(loans)} 件\n" + "".join(
+                f"- {a.asset_tag} · {a.name}，预计归还 {a.expected_return_at or '未设置'}\n" for a in loans
+            ) + f"额外借用原因：{asset_request.additional_reason}\n\n"
     return_date = (
         f"\n预计归还：{asset_request.expected_return_at:%Y-%m-%d}"
         if asset_request.expected_return_at
         else ""
     )
     needed_date = (
-        f"\n领用时间：{asset_request.needed_at:%Y-%m-%d}"
+        f"\n{request_label}时间：{asset_request.needed_at:%Y-%m-%d}"
         if asset_request.needed_at
         else ""
     )
@@ -159,12 +171,12 @@ def notify_request_submitted(asset_request: AssetRequest):
         event_key=f"asset-request:{asset_request.pk}:submitted:managers",
         event_type="request_pending",
         recipients=notification_manager_users("assets", "inventory"),
-        subject=f"待处理{request_label}申请：{asset_request.requested_name}",
+        subject=subject,
         body=(
-            f"{requester_name} 提交了一条设备{request_label}申请。\n\n"
+            f"{requester_name} 提交了一条设备{request_label}申请。\n\n{warning}"
             f"{item_label}：{asset_request.requested_name}{quantity}{needed_date}{return_date}\n"
             f"用途说明：{asset_request.reason or '未填写'}\n"
-            "请进入“领用借用”处理并分配具体设备。"
+            "请进入“借用”查看并处理申请。"
         ),
     )
 
@@ -249,7 +261,10 @@ def notify_loan_extension_submitted(extension: LoanExtensionRequest):
         event_key=f"loan-extension:{extension.pk}:submitted:managers",
         event_type="loan_extension_pending",
         recipients=notification_manager_users("assets"),
-        subject=f"待审核借用延期：{extension.asset.asset_tag} · {extension.asset.name}",
+        subject=(
+            f"【延期申请】{_display_name(extension.requester)}申请将"
+            f"{extension.asset.category.name}延期至{extension.requested_return_at:%Y-%m-%d}"
+        ),
         body=(
             f"{_display_name(extension.requester)} 申请延长设备借用。\n\n"
             f"设备：{extension.asset.asset_tag} · {extension.asset.name}\n"

@@ -22,6 +22,15 @@ const dateLabel = computed(() =>
 const taskItems = computed(() => {
   if (!data.value) return [];
   const items: Array<{ icon: string; label: string; hint: string; count: number; path: string; hot?: boolean }> = [];
+  if (props.scopes.includes("assets") || props.scopes.includes("inventory")) {
+    items.push({
+      icon: "request", label: "借用待分配", hint: "为新申请分配设备",
+      count: data.value.admin_tasks.pending_loans ?? 0, path: "/requests?queue=loan",
+    }, {
+      icon: "request", label: "额外借用待核实", hint: "核对已借设备和额外借用原因",
+      count: data.value.admin_tasks.pending_additional_loans ?? 0, path: "/requests?queue=extra", hot: true,
+    });
+  }
   if (props.scopes.includes("assets")) {
     items.push({
       icon: "clock",
@@ -36,7 +45,7 @@ const taskItems = computed(() => {
       label: "借用延期待审核",
       hint: "处理借用人的延期申请",
       count: data.value.admin_tasks.pending_loan_extensions,
-      path: "/requests",
+      path: "/requests?queue=extension",
     });
     if (data.value.tasks.handover) {
       items.push({
